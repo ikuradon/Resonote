@@ -6,8 +6,10 @@
 #   - Fork PRs: never automatic. A maintainer (only users with write access
 #     can run workflows) approves one exact commit:
 #       gh workflow run preview-deploy.yml -f pr_number=<N> -f head_sha=<SHA>
-#     The deploy uses the `Preview Build` run for exactly that SHA, and only
-#     if that run used main's preview-build.yml byte-for-byte.
+#     The deploy uses the `Preview Build` run of the PR's branch at exactly
+#     that SHA, and only if preview-build.yml at that SHA is byte-identical
+#     to main's (a guard against a fork changing it, not proof of the file
+#     the run evaluated at the merge ref).
 #
 # PR number and SHA come only from the workflow_run payload, the dispatch
 # inputs and the GitHub API. The artifact is checked (zip listing, sizes,
@@ -117,18 +119,24 @@ jobs:
               exit 1
             fi
             HEAD_REPO=$(jq -r '.head.repo.full_name' <<< "$PR_JSON")
-            # The latest successful Preview Build run for exactly this commit.
+            HEAD_REF=$(jq -r '.head.ref' <<< "$PR_JSON")
+            # The latest successful Preview Build run for exactly this commit
+            # of this PR's head repo and branch. The API filters are only a
+            # hint: every returned field is checked again here.
             RUN_ID=$(gh api "repos/$REPO/actions/workflows/preview-build.yml/runs?head_sha=$SHA&event=pull_request&status=success&per_page=100" |
-              jq -r --arg repo "$HEAD_REPO" --arg path "$BUILD_WORKFLOW" \
-                '[.workflow_runs[] | select(.head_repository.full_name == $repo and .path == $path)] | first | .id // ""')
-            if [[ -z "$RUN_ID" ]]; then
-              echo "::error::No successful Preview Build run for $SHA yet"
+              jq -r --arg repo "$HEAD_REPO" --arg branch "$HEAD_REF" --arg sha "$SHA" --arg path "$BUILD_WORKFLOW" \
+                '[.workflow_runs[] | select(.head_repository.full_name == $repo and .head_branch == $branch
+                   and .head_sha == $sha and .event == "pull_request" and .conclusion == "success"
+                   and .path == $path)] | first | .id // ""')
+            if [[ ! "$RUN_ID" =~ ^[1-9][0-9]*$ ]]; then
+              echo "::error::No successful Preview Build run of $HEAD_REPO:$HEAD_REF at $SHA yet"
               exit 1
             fi
             if [[ "$HEAD_REPO" != "$REPO" ]]; then
               # A fork controls the workflow file of its own runs. Require
-              # the file at this commit to be byte-identical to main's, so
-              # the artifact is main's build of exactly this commit.
+              # the file at this commit to be byte-identical to main's. This
+              # is a guard, not proof: the run evaluated the file from the
+              # PR's merge ref, which this does not inspect.
               MAIN_BLOB=$(gh api "repos/$REPO/contents/$BUILD_WORKFLOW?ref=$DEFAULT_SHA" --jq '.sha')
               HEAD_BLOB=$(gh api "repos/$REPO/contents/$BUILD_WORKFLOW?ref=$SHA" --jq '.sha')
               if [[ "$HEAD_BLOB" != "$MAIN_BLOB" ]]; then
@@ -197,7 +205,7 @@ jobs:
 
           # Check the whole zip listing before extracting anything.
           python3 -I - "$ZIP" "$SITE_DIR" <<'PY'
-          import re, stat, sys, zipfile
+          import posixpath, re, stat, sys, zipfile
           zip_path, dest = sys.argv[1], sys.argv[2]
           name_ok = re.compile(r'^(?!.*(^|/)\.)[A-Za-z0-9._@+/-]+$')
           type_ok = re.compile(
@@ -208,21 +216,29 @@ jobs:
               files = [i for i in infos if not i.is_dir()]
               def bad(msg):
                   sys.exit(f'::error::Artifact rejected: {msg}')
-              if len(files) > 20000:
-                  bad('more than 20000 files')
-              if sum(i.file_size for i in files) > 200 * 1024 * 1024:
+              # Every entry counts, directories included.
+              if len(infos) > 25000:
+                  bad('more than 25000 entries')
+              if sum(i.file_size for i in infos) > 200 * 1024 * 1024:
                   bad('more than 200 MiB uncompressed')
+              seen = set()
               for i in infos:
-                  name = i.filename.rstrip('/')
-                  if not name_ok.match(name) or name.startswith('/') or '..' in name.split('/'):
-                      bad('unsafe path or hidden file')
+                  name = i.filename[:-1] if i.is_dir() else i.filename
+                  # Canonical: no leading, trailing or doubled '/', no '.' or
+                  # '..' segment, and each path named by exactly one entry.
+                  if (not name_ok.match(name) or len(name) > 512 or name.startswith('/')
+                          or posixpath.normpath(name) != name or '..' in name.split('/')):
+                      bad('unsafe, non-canonical or hidden path')
+                  if name in seen:
+                      bad('duplicate entry')
+                  seen.add(name)
                   if stat.S_ISLNK(i.external_attr >> 16):
                       bad('symlink')
+                  if i.file_size > 25 * 1024 * 1024 or (i.is_dir() and i.file_size):
+                      bad('entry too large')
                   if name == 'functions' or name.startswith('functions/'):
                       bad('functions/ is not allowed')
               for i in files:
-                  if i.file_size > 25 * 1024 * 1024:
-                      bad('file larger than 25 MiB')
                   if not type_ok.search(i.filename):
                       bad('unexpected file type')
               if any(i.filename.startswith('_worker.js/') for i in infos):
@@ -249,9 +265,9 @@ jobs:
           shopt -s inherit_errexit
           echo "ok=false" >> "$GITHUB_OUTPUT"
           OK=$(gh api "repos/$REPO/pulls/$PR_NUMBER" |
-            jq -r --arg sha "$HEAD_SHA" '.state == "open" and .head.sha == $sha')
+            jq -r --arg sha "$HEAD_SHA" '.state == "open" and .base.ref == "main" and .head.sha == $sha')
           if [[ "$OK" != true ]]; then
-            echo "::notice::PR #$PR_NUMBER was closed or moved to a new commit; skipping deploy"
+            echo "::notice::PR #$PR_NUMBER was closed, retargeted away from main or moved to a new commit; skipping deploy"
             exit 0
           fi
           # pr-<N> must be a preview branch of the project, never production.

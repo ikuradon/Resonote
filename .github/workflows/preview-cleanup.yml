@@ -6,8 +6,9 @@
 # missed. The sweep lists the `resonote-preview` deployments of every
 # `pr-<N>` branch from the Cloudflare API, re-checks with the GitHub API right
 # before deleting that PR <N> is closed, deletes those deployments by ID,
-# verifies they are gone, and fails loudly on any error. It never runs PR
-# code, so it works the same for fork PRs.
+# verifies they are gone, and only then marks the PR's GitHub environment
+# inactive and updates its comment. It fails loudly on any error. It never
+# runs PR code, so it works the same for fork PRs.
 name: Preview Cleanup
 
 on:
@@ -84,29 +85,14 @@ jobs:
             done
           }
 
-          # Clean up one closed PR. GitHub side first: it is idempotent, and
-          # if it fails the Cloudflare deployments are still there, so the
-          # next sweep finds this PR again and retries everything.
+          # Delete one closed PR's Cloudflare deployments. GitHub state is
+          # not touched here: it is updated only after the deletion has been
+          # confirmed by listing again, so a failure here leaves everything
+          # as it was and the next sweep retries the whole PR.
           # (Runs as an `if` condition, where `set -e` is off: every command
           # checks its own status.)
-          cleanup_pr() {
-            local pr=$1 ids id dids did comment_id state
-            dids=$(gh api --paginate "repos/$REPO/deployments?environment=preview-pr-${pr}&per_page=100" \
-              --jq '.[].id') || return 1
-            for did in $dids; do
-              gh api "repos/$REPO/deployments/$did/statuses" -X POST -f state=inactive --silent || return 1
-            done
-            comment_id=$(gh api "repos/$REPO/issues/${pr}/comments" --paginate \
-              --jq '.[] | select((.user.login | startswith("github-actions")) and (.body | contains("<!-- preview-deploy -->"))) | .id' |
-              tail -n 1) || return 1
-            if [[ -n "$comment_id" ]]; then
-              gh api "repos/$REPO/issues/comments/$comment_id" -X PATCH \
-                -f body="<!-- preview-deploy -->
-          ## Preview Deploy
-
-          Preview deployment has been cleaned up." --silent || return 1
-            fi
-
+          delete_pr_deployments() {
+            local pr=$1 ids id state
             # Re-check right before deleting: the PR must still be closed.
             state=$(gh api "repos/$REPO/pulls/$pr" --jq '.state') || return 1
             [[ "$state" == closed ]] || {
@@ -122,9 +108,29 @@ jobs:
             done
           }
 
+          # Mark the PR's GitHub environment inactive and update its comment.
+          update_github_state() {
+            local pr=$1 dids did comment_id
+            dids=$(gh api --paginate "repos/$REPO/deployments?environment=preview-pr-${pr}&per_page=100" \
+              --jq '.[].id') || return 1
+            for did in $dids; do
+              gh api "repos/$REPO/deployments/$did/statuses" -X POST -f state=inactive --silent || return 1
+            done
+            comment_id=$(gh api "repos/$REPO/issues/${pr}/comments" --paginate \
+              --jq '.[] | select((.user.login | startswith("github-actions")) and (.body | contains("<!-- preview-deploy -->"))) | .id' |
+              tail -n 1) || return 1
+            if [[ -n "$comment_id" ]]; then
+              gh api "repos/$REPO/issues/comments/$comment_id" -X PATCH \
+                -f body="<!-- preview-deploy -->
+          ## Preview Deploy
+
+          Preview deployment has been cleaned up." --silent || return 1
+            fi
+          }
+
           DEPLOYMENTS=$(list_preview_deployments)
           PRS=$(awk -F'\t' '$2 ~ /^pr-[1-9][0-9]*$/ { sub(/^pr-/, "", $2); print $2 }' <<< "$DEPLOYMENTS" | sort -un)
-          CLEANED=()
+          DELETED=()
           FAILED=0
           for PR in $PRS; do
             # Only closed PRs (re-checked again right before deleting).
@@ -139,23 +145,28 @@ jobs:
               continue
             fi
             [[ "$STATE" == closed ]] || continue
-            if cleanup_pr "$PR"; then
-              CLEANED+=("$PR")
+            if delete_pr_deployments "$PR"; then
+              DELETED+=("$PR")
             elif (( $? != 2 )); then
-              echo "::error::Cleanup of PR #$PR failed; the next sweep will retry it"
+              echo "::error::Deleting the preview of PR #$PR failed; the next sweep will retry it"
               FAILED=1
             fi
           done
 
-          if (( ${#CLEANED[@]} > 0 )); then
-            # Verify the deletions.
+          if (( ${#DELETED[@]} > 0 )); then
+            # Confirm the deletions, then (and only then) update GitHub.
             REMAINING=$(list_preview_deployments)
-            for PR in "${CLEANED[@]}"; do
+            for PR in "${DELETED[@]}"; do
               if awk -F'\t' -v b="pr-$PR" '$2 == b { found = 1 } END { exit !found }' <<< "$REMAINING"; then
-                echo "::error::Deployments for pr-$PR still exist after deletion"
+                echo "::error::Deployments for pr-$PR still exist after deletion; the next sweep will retry it"
                 FAILED=1
-              else
+              elif update_github_state "$PR"; then
                 echo "Cleaned up preview for PR #$PR"
+              else
+                # Nothing is left to serve; only GitHub's display is stale, and
+                # later sweeps no longer see this PR, so say so loudly.
+                echo "::error::Preview of PR #$PR is deleted, but marking its GitHub environment inactive / updating its comment failed"
+                FAILED=1
               fi
             done
           else
