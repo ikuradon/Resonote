@@ -1,61 +1,40 @@
 # Unprivileged half of the PR preview pipeline.
 #
-# Runs on `pull_request`, so for fork PRs it gets a read-only token and no
-# secrets. It only builds the site and uploads it as an artifact; the
-# privileged `Preview Deploy` workflow (workflow_run) picks it up, and every
-# completed run also wakes `Preview Cleanup`. Everything a run produces is
-# treated as untrusted downstream: the deploy workflow derives the PR and SHA
-# from the GitHub API, not from this run's outputs.
-#
-# For fork PRs, `Preview Deploy` relies on this exact file (it compares its
-# blob at the PR head with the default branch): a fork site is built only
-# when a maintainer applies `ok-to-test`, so a fork run that produced a site
-# was created by that label event. Keep that property when editing this file.
+# Runs on `pull_request`: for fork PRs it gets a read-only token, no secrets
+# and a PR-scoped cache, exactly like normal CI. It builds the PR and uploads
+# the site as the `preview-site` artifact. Nothing is deployed from here:
+#   - same-repo PRs: `Preview Deploy` (workflow_run) deploys automatically;
+#   - fork PRs: a maintainer approves one exact commit by running
+#     `Preview Deploy` manually (workflow_dispatch with pr_number + head_sha).
+# `Preview Deploy` checks that a fork's run used this exact file (byte-equal
+# to main's at the PR head), so the artifact really is a build of that commit.
 name: Preview Build
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, labeled, closed]
+    types: [opened, synchronize, reopened, closed]
     branches: [main]
 
 permissions:
   contents: read
 
 concurrency:
-  # Real builds for a PR cancel each other. Events that never build
-  # (closed, unrelated labels) get their own group so they cannot cancel one.
-  group: >-
-    preview-build-${{ github.event.pull_request.number }}-${{
-      (github.event.action == 'closed' ||
-       (github.event.action == 'labeled' && github.event.label.name != 'ok-to-test'))
-      && github.run_id || 'build'
-    }}
+  group: preview-build-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
 jobs:
-  event:
-    # Always runs (and succeeds) so every PR event yields a completed run:
-    # Preview Deploy uses it to revoke stale fork approvals, Preview Cleanup
-    # uses it as a wake-up after a PR is closed.
-    name: Record PR event
+  closed:
+    # Lets the closed event produce a completed run, which wakes up
+    # `Preview Cleanup`.
+    name: PR closed
+    if: github.event.action == 'closed'
     runs-on: ubuntu-latest
     steps:
-      - name: Summary
-        env:
-          ACTION: ${{ github.event.action }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-        run: |
-          echo "PR #$PR_NUMBER: $ACTION"
+      - run: echo "PR closed"
 
   build:
     name: Build Preview
-    # Same-repo PRs: build on every push. Fork PRs: build only when a
-    # maintainer applies `ok-to-test` (the deploy workflow re-checks this).
-    if: >-
-      github.event.action != 'closed' &&
-      ((github.event.pull_request.head.repo.full_name == github.repository &&
-        github.event.action != 'labeled') ||
-       (github.event.action == 'labeled' && github.event.label.name == 'ok-to-test'))
+    if: github.event.action != 'closed'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout PR head
@@ -103,4 +82,4 @@ jobs:
           name: preview-site
           path: .svelte-kit/cloudflare/
           if-no-files-found: error
-          retention-days: 3
+          retention-days: 7

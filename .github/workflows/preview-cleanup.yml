@@ -67,12 +67,16 @@ jobs:
             printf '%s' "$out"
           }
 
-          # Paginated list of all preview deployments as "id<TAB>branch".
+          # Paginated list of this project's preview deployments as
+          # "id<TAB>branch". Each returned deployment is checked: only
+          # environment == preview in project $PAGES_PROJECT is listed.
           list_preview_deployments() {
             local page=1 resp count
             while :; do
               resp=$(cf GET "$API?env=preview&per_page=25&page=$page")
-              jq -r '.result[] | [.id, (.deployment_trigger.metadata.branch // "")] | @tsv' <<< "$resp"
+              jq -r --arg p "$PAGES_PROJECT" '.result[]
+                | select(.environment == "preview" and .project_name == $p)
+                | [.id, (.deployment_trigger.metadata.branch // "")] | @tsv' <<< "$resp"
               count=$(jq '.result | length' <<< "$resp")
               (( count < 25 )) && break
               page=$((page + 1))
@@ -103,6 +107,11 @@ jobs:
           Preview deployment has been cleaned up." --silent || return 1
             fi
 
+            # Re-check right before deleting: the PR must still be closed.
+            [[ "$(gh api "repos/$REPO/pulls/$pr" --jq '.state')" == closed ]] || {
+              echo "::warning::PR #$pr was reopened during cleanup; not deleting"
+              return 2
+            }
             ids=$(awk -F'\t' -v b="pr-$pr" '$2 == b { print $1 }' <<< "$DEPLOYMENTS")
             echo "PR #$pr is closed: deleting $(wc -w <<< "$ids") deployment(s)"
             for id in $ids; do
@@ -117,7 +126,7 @@ jobs:
           CLEANED=()
           FAILED=0
           for PR in $PRS; do
-            # Re-check right before cleaning up: only closed PRs.
+            # Only closed PRs (re-checked again right before deleting).
             if ! STATE=$(gh api "repos/$REPO/pulls/$PR" --jq '.state' 2>&1); then
               if grep -q 'HTTP 404' <<< "$STATE"; then
                 echo "::warning::pr-$PR has deployments but PR #$PR does not exist; leaving them"
@@ -131,7 +140,7 @@ jobs:
             [[ "$STATE" == closed ]] || continue
             if cleanup_pr "$PR"; then
               CLEANED+=("$PR")
-            else
+            elif (( $? != 2 )); then
               echo "::error::Cleanup of PR #$PR failed; the next sweep will retry it"
               FAILED=1
             fi
