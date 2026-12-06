@@ -1,7 +1,7 @@
 # Archive Index
 
 このディレクトリは、リファクタリング途中で更新していた計画書の履歴置き場です。
-現行の判断基準として更新する文書は [refactoring-roadmap-endgame.md](/root/src/github.com/ikuradon/Resonote/docs/refactoring-roadmap-endgame.md) だけです。
+現行の判断基準として更新する文書は [refactoring-roadmap-endgame.md](../refactoring-roadmap-endgame.md) だけです。
 
 ## 文書一覧
 
@@ -31,6 +31,6 @@
 ## 使い分け
 
 - 現在の構造、運用ルール、完了条件を知りたいとき:
-  - [refactoring-roadmap-endgame.md](/root/src/github.com/ikuradon/Resonote/docs/refactoring-roadmap-endgame.md)
+  - [refactoring-roadmap-endgame.md](../refactoring-roadmap-endgame.md)
 - 途中でどう方針が変わったかを追いたいとき:
   - この `docs/archive/` 配下

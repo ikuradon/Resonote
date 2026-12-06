@@ -157,17 +157,17 @@ rg -n '\$lib/i18n/(t|locales)\.js|\.\./i18n/(t|locales)\.js' src --glob '!**/*.t
 
 棚卸し結果:
 
-- [audio-embed-view-model.svelte.ts](/root/src/github.com/ikuradon/Resonote/src/lib/components/audio-embed-view-model.svelte.ts)
+- [audio-embed-view-model.svelte.ts](../src/lib/components/audio-embed-view-model.svelte.ts)
   - `AudioEmbed.svelte` 専用の DOM / media element orchestration なので component-local のままにする
-- [comment-list-view-model.svelte.ts](/root/src/github.com/ikuradon/Resonote/src/lib/components/comment-list-view-model.svelte.ts)
+- [comment-list-view-model.svelte.ts](../src/lib/components/comment-list-view-model.svelte.ts)
   - `CommentList.svelte` 専用の rendering coordination なので component-local のままにする
-- [emoji-popover-id.ts](/root/src/github.com/ikuradon/Resonote/src/lib/components/emoji-popover-id.ts)
+- [emoji-popover-id.ts](../src/lib/components/emoji-popover-id.ts)
   - browser/shared ownership を要しない presentation helper なので local に残す
 
 関連テスト:
 
-- [audio-embed-view-model.test.ts](/root/src/github.com/ikuradon/Resonote/src/lib/components/audio-embed-view-model.test.ts)
-- [comment-list-view-model.test.ts](/root/src/github.com/ikuradon/Resonote/src/lib/components/comment-list-view-model.test.ts)
+- [audio-embed-view-model.test.ts](../src/lib/components/audio-embed-view-model.test.ts)
+- [comment-list-view-model.test.ts](../src/lib/components/comment-list-view-model.test.ts)
 
 判断基準:
 
@@ -190,13 +190,13 @@ stop condition はすでに満たしていますが、「意図的 residual も 
 
 ### Milestone ボード
 
-| Milestone                                   | Status | 目的                                                                   | 主対象                                                                                                                                                                                                                                                                                                                                                                  |
-| ------------------------------------------- | ------ | ---------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Residual 1: UI-Support Owner Inversion      | `done` | `locale` / `toast` / `dev-tools` の owner を `shared/browser` へ移した | [src/shared/browser/locale.ts](/root/src/github.com/ikuradon/Resonote/src/shared/browser/locale.ts), [src/shared/browser/toast.ts](/root/src/github.com/ikuradon/Resonote/src/shared/browser/toast.ts), [src/shared/browser/dev-tools.ts](/root/src/github.com/ikuradon/Resonote/src/shared/browser/dev-tools.ts)                                                       |
-| Residual 2: Shared I18n Promotion           | `done` | `t()` と locale-aware translation API を `shared/i18n` へ昇格した      | [src/shared/i18n/t.ts](/root/src/github.com/ikuradon/Resonote/src/shared/i18n/t.ts)                                                                                                                                                                                                                                                                                     |
-| Residual 3: Emoji-Mart Infra Promotion      | `done` | `emoji-mart` browser infra を `shared/browser` へ移した                | [src/shared/browser/emoji-mart.ts](/root/src/github.com/ikuradon/Resonote/src/shared/browser/emoji-mart.ts), [src/lib/components/EmojiPicker.svelte](/root/src/github.com/ikuradon/Resonote/src/lib/components/EmojiPicker.svelte), [src/lib/components/EmojiPickerPopover.svelte](/root/src/github.com/ikuradon/Resonote/src/lib/components/EmojiPickerPopover.svelte) |
-| Residual 4: Interop Delete / Lint Hardening | `done` | `lib/stores` を削除し、再流入を lint で止めた                          | `src/lib/stores/*`, `eslint.config.js`                                                                                                                                                                                                                                                                                                                                  |
-| Residual 5: Zero Residual Sweep             | `done` | grep / docs / tests を residual 0 基準へ更新した                       | `docs`, `README.md`, `CLAUDE.md`                                                                                                                                                                                                                                                                                                                                        |
+| Milestone                                   | Status | 目的                                                                   | 主対象                                                                                                                                                                                                                                                      |
+| ------------------------------------------- | ------ | ---------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Residual 1: UI-Support Owner Inversion      | `done` | `locale` / `toast` / `dev-tools` の owner を `shared/browser` へ移した | [src/shared/browser/locale.ts](../src/shared/browser/locale.ts), [src/shared/browser/toast.ts](../src/shared/browser/toast.ts), [src/shared/browser/dev-tools.ts](../src/shared/browser/dev-tools.ts)                                                       |
+| Residual 2: Shared I18n Promotion           | `done` | `t()` と locale-aware translation API を `shared/i18n` へ昇格した      | [src/shared/i18n/t.ts](../src/shared/i18n/t.ts)                                                                                                                                                                                                             |
+| Residual 3: Emoji-Mart Infra Promotion      | `done` | `emoji-mart` browser infra を `shared/browser` へ移した                | [src/shared/browser/emoji-mart.ts](../src/shared/browser/emoji-mart.ts), [src/lib/components/EmojiPicker.svelte](../src/lib/components/EmojiPicker.svelte), [src/lib/components/EmojiPickerPopover.svelte](../src/lib/components/EmojiPickerPopover.svelte) |
+| Residual 4: Interop Delete / Lint Hardening | `done` | `lib/stores` を削除し、再流入を lint で止めた                          | `src/lib/stores/*`, `eslint.config.js`                                                                                                                                                                                                                      |
+| Residual 5: Zero Residual Sweep             | `done` | grep / docs / tests を residual 0 基準へ更新した                       | `docs`, `README.md`, `CLAUDE.md`                                                                                                                                                                                                                            |
 
 ### 実行順
 
@@ -221,10 +221,10 @@ stop condition はすでに満たしていますが、「意図的 residual も 
 
 タスク:
 
-- [x] `src/shared/browser/locale.svelte.ts` を追加し、[src/lib/stores/locale.svelte.ts](/root/src/github.com/ikuradon/Resonote/src/lib/stores/locale.svelte.ts) の実装を移した
-- [x] `src/shared/browser/toast.svelte.ts` を追加し、[src/lib/stores/toast.svelte.ts](/root/src/github.com/ikuradon/Resonote/src/lib/stores/toast.svelte.ts) の実装を移した
-- [x] `src/shared/browser/dev-tools.svelte.ts` を追加し、[src/lib/stores/dev-tools.svelte.ts](/root/src/github.com/ikuradon/Resonote/src/lib/stores/dev-tools.svelte.ts) の実装を移した
-- [x] [src/shared/browser/locale.ts](/root/src/github.com/ikuradon/Resonote/src/shared/browser/locale.ts), [src/shared/browser/toast.ts](/root/src/github.com/ikuradon/Resonote/src/shared/browser/toast.ts), [src/shared/browser/dev-tools.ts](/root/src/github.com/ikuradon/Resonote/src/shared/browser/dev-tools.ts) を local owner を向く形に変えた
+- [x] `src/shared/browser/locale.svelte.ts` を追加し、[src/lib/stores/locale.svelte.ts](../src/lib/stores/locale.svelte.ts) の実装を移した
+- [x] `src/shared/browser/toast.svelte.ts` を追加し、[src/lib/stores/toast.svelte.ts](../src/lib/stores/toast.svelte.ts) の実装を移した
+- [x] `src/shared/browser/dev-tools.svelte.ts` を追加し、[src/lib/stores/dev-tools.svelte.ts](../src/lib/stores/dev-tools.svelte.ts) の実装を移した
+- [x] [src/shared/browser/locale.ts](../src/shared/browser/locale.ts), [src/shared/browser/toast.ts](../src/shared/browser/toast.ts), [src/shared/browser/dev-tools.ts](../src/shared/browser/dev-tools.ts) を local owner を向く形に変えた
 - [x] 対応する test を `shared/browser` 側へ移した
 
 完了条件:
@@ -239,7 +239,7 @@ stop condition はすでに満たしていますが、「意図的 residual も 
 
 タスク:
 
-- [x] `src/shared/i18n/t.ts` を追加し、[src/lib/i18n/t.ts](/root/src/github.com/ikuradon/Resonote/src/lib/i18n/t.ts) の runtime ownership を移した
+- [x] `src/shared/i18n/t.ts` を追加し、[src/lib/i18n/t.ts](../src/lib/i18n/t.ts) の runtime ownership を移した
 - [x] `src/shared/i18n/locales.ts` と message JSON の置き場所を `shared/i18n` へ寄せた
 - [x] route / component / feature / app の `t()` import を `$shared/i18n/t.js` へ揃えた
 - [x] `lib/i18n/t.ts` を interop wrapper にせず削除した
@@ -257,8 +257,8 @@ stop condition はすでに満たしていますが、「意図的 residual も 
 タスク:
 
 - [x] `src/shared/browser/emoji-mart.svelte.ts` と公開 entrypoint を追加した
-- [x] [src/lib/stores/emoji-mart-preload.svelte.ts](/root/src/github.com/ikuradon/Resonote/src/lib/stores/emoji-mart-preload.svelte.ts) の IndexedDB cache / dynamic import / delayed cache write を移した
-- [x] [src/lib/components/EmojiPicker.svelte](/root/src/github.com/ikuradon/Resonote/src/lib/components/EmojiPicker.svelte) と [src/lib/components/EmojiPickerPopover.svelte](/root/src/github.com/ikuradon/Resonote/src/lib/components/EmojiPickerPopover.svelte) を `$shared/browser/emoji-mart.js` と `$shared/i18n/t.js` に揃えた
+- [x] [src/lib/stores/emoji-mart-preload.svelte.ts](../src/lib/stores/emoji-mart-preload.svelte.ts) の IndexedDB cache / dynamic import / delayed cache write を移した
+- [x] [src/lib/components/EmojiPicker.svelte](../src/lib/components/EmojiPicker.svelte) と [src/lib/components/EmojiPickerPopover.svelte](../src/lib/components/EmojiPickerPopover.svelte) を `$shared/browser/emoji-mart.js` と `$shared/i18n/t.js` に揃えた
 - [x] cache hit / cache miss / preload idempotency / delayed cache write の test を追加した
 
 完了条件:
@@ -316,14 +316,14 @@ stop condition はすでに満たしていますが、局所的な rough edge �
 
 ### Cleanup Program ボード
 
-| Workstream                                   | Status | 目的                                                                                       | 主対象                                                                                                                                                                                                                                                         |
-| -------------------------------------------- | ------ | ------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Cleanup 1: Thin Confirm Facade Removal       | `done` | route に残る `ConfirmDialog` prop shaping をゼロにした                                     | [src/web/routes/profile/[id]/+page.svelte](/root/src/github.com/ikuradon/Resonote/src/web/routes/profile/[id]/+page.svelte), [src/web/routes/settings/MuteSettings.svelte](/root/src/github.com/ikuradon/Resonote/src/web/routes/settings/MuteSettings.svelte) |
-| Cleanup 2: Dev Tools Bridge化                | `done` | settings route から direct `dev-tools` store import を外した                               | [src/web/routes/settings/DeveloperTools.svelte](/root/src/github.com/ikuradon/Resonote/src/web/routes/settings/DeveloperTools.svelte)                                                                                                                          |
-| Cleanup 3: Comment Profile Preload Ownership | `done` | `CommentList` support VM に残っていた `fetchProfiles()` preload を feature helper へ移した | [src/lib/components/comment-list-view-model.svelte.ts](/root/src/github.com/ikuradon/Resonote/src/lib/components/comment-list-view-model.svelte.ts)                                                                                                            |
-| Cleanup 4: Playbook Timer Helper化           | `done` | demo/playbook の raw interval を shared helper に揃えた                                    | [src/web/routes/playbook/playbook-content-view-model.svelte.ts](/root/src/github.com/ikuradon/Resonote/src/web/routes/playbook/playbook-content-view-model.svelte.ts)                                                                                          |
-| Cleanup 5: Relay / Podbean Support Logic     | `done` | low-level lifecycle/bootstrap を helper または bootstrap 側へ寄せた                        | [src/lib/components/RelayStatus.svelte](/root/src/github.com/ikuradon/Resonote/src/lib/components/RelayStatus.svelte), [src/lib/components/PodbeanEmbed.svelte](/root/src/github.com/ikuradon/Resonote/src/lib/components/PodbeanEmbed.svelte)                 |
-| Cleanup 6: Final Sweep                       | `done` | residual 検索結果と検証結果を最新化した                                                    | residual grep 一式                                                                                                                                                                                                                                             |
+| Workstream                                   | Status | 目的                                                                                       | 主対象                                                                                                                                                                                 |
+| -------------------------------------------- | ------ | ------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Cleanup 1: Thin Confirm Facade Removal       | `done` | route に残る `ConfirmDialog` prop shaping をゼロにした                                     | [src/web/routes/profile/[id]/+page.svelte](../src/web/routes/profile/[id]/+page.svelte), [src/web/routes/settings/MuteSettings.svelte](../src/web/routes/settings/MuteSettings.svelte) |
+| Cleanup 2: Dev Tools Bridge化                | `done` | settings route から direct `dev-tools` store import を外した                               | [src/web/routes/settings/DeveloperTools.svelte](../src/web/routes/settings/DeveloperTools.svelte)                                                                                      |
+| Cleanup 3: Comment Profile Preload Ownership | `done` | `CommentList` support VM に残っていた `fetchProfiles()` preload を feature helper へ移した | [src/lib/components/comment-list-view-model.svelte.ts](../src/lib/components/comment-list-view-model.svelte.ts)                                                                        |
+| Cleanup 4: Playbook Timer Helper化           | `done` | demo/playbook の raw interval を shared helper に揃えた                                    | [src/web/routes/playbook/playbook-content-view-model.svelte.ts](../src/web/routes/playbook/playbook-content-view-model.svelte.ts)                                                      |
+| Cleanup 5: Relay / Podbean Support Logic     | `done` | low-level lifecycle/bootstrap を helper または bootstrap 側へ寄せた                        | [src/lib/components/RelayStatus.svelte](../src/lib/components/RelayStatus.svelte), [src/lib/components/PodbeanEmbed.svelte](../src/lib/components/PodbeanEmbed.svelte)                 |
+| Cleanup 6: Final Sweep                       | `done` | residual 検索結果と検証結果を最新化した                                                    | residual grep 一式                                                                                                                                                                     |
 
 ### 実行順
 
@@ -350,8 +350,8 @@ stop condition はすでに満たしていますが、局所的な rough edge �
 
 - [x] `features/profiles/ui/profile-page-view-model.svelte.ts` に confirm dialog descriptor を追加する
 - [x] `features/mute/ui/mute-settings-view-model.svelte.ts` に confirm dialog descriptor を追加する
-- [x] [src/web/routes/profile/[id]/+page.svelte](/root/src/github.com/ikuradon/Resonote/src/web/routes/profile/[id]/+page.svelte) を descriptor を読むだけにする
-- [x] [src/web/routes/settings/MuteSettings.svelte](/root/src/github.com/ikuradon/Resonote/src/web/routes/settings/MuteSettings.svelte) を descriptor を読むだけにする
+- [x] [src/web/routes/profile/[id]/+page.svelte](../src/web/routes/profile/[id]/+page.svelte) を descriptor を読むだけにする
+- [x] [src/web/routes/settings/MuteSettings.svelte](../src/web/routes/settings/MuteSettings.svelte) を descriptor を読むだけにする
 
 完了条件:
 
@@ -367,7 +367,7 @@ stop condition はすでに満たしていますが、局所的な rough edge �
 
 - [x] `src/shared/browser/dev-tools.ts` を追加する
 - [x] `db stats` / `service worker` / `clear data` / `debug info` API を bridge 経由へ揃える
-- [x] [src/web/routes/settings/DeveloperTools.svelte](/root/src/github.com/ikuradon/Resonote/src/web/routes/settings/DeveloperTools.svelte) の direct store import を除去する
+- [x] [src/web/routes/settings/DeveloperTools.svelte](../src/web/routes/settings/DeveloperTools.svelte) の direct store import を除去する
 - [x] lint の UI-support 例外を必要最小限に見直す
 
 完了条件:
@@ -383,7 +383,7 @@ stop condition はすでに満たしていますが、局所的な rough edge �
 タスク:
 
 - [x] `fetchProfiles(pubkeys)` を feature comments 側の preload helper へ移すか、`$shared/browser/profile` に batch preload helper を追加する
-- [x] [src/lib/components/comment-list-view-model.svelte.ts](/root/src/github.com/ikuradon/Resonote/src/lib/components/comment-list-view-model.svelte.ts) は preload trigger ではなく selector と interaction だけを持つ形にする
+- [x] [src/lib/components/comment-list-view-model.svelte.ts](../src/lib/components/comment-list-view-model.svelte.ts) は preload trigger ではなく selector と interaction だけを持つ形にする
 - [x] `CommentList` の profile preload が route / feature / shared のどこに属するかを README/CLAUDE に短く反映する
 
 完了条件:
@@ -414,9 +414,9 @@ stop condition はすでに満たしていますが、局所的な rough edge �
 
 タスク:
 
-- [x] [src/lib/components/RelayStatus.svelte](/root/src/github.com/ikuradon/Resonote/src/lib/components/RelayStatus.svelte) の `initRelayStatus()` 呼び出し位置を再評価し、app shell/bootstrap 側へ寄せられるか確認する
+- [x] [src/lib/components/RelayStatus.svelte](../src/lib/components/RelayStatus.svelte) の `initRelayStatus()` 呼び出し位置を再評価し、app shell/bootstrap 側へ寄せられるか確認する
 - [x] `stateLabel()` のような display support を route/component local として残すか helper 化するか決める
-- [x] [src/lib/components/PodbeanEmbed.svelte](/root/src/github.com/ikuradon/Resonote/src/lib/components/PodbeanEmbed.svelte) の iframe load + widget bind/unbind を helper へ切り出す
+- [x] [src/lib/components/PodbeanEmbed.svelte](../src/lib/components/PodbeanEmbed.svelte) の iframe load + widget bind/unbind を helper へ切り出す
 - [x] `Podbean` bootstrap の cleanup を test で固定する
 
 完了条件:
@@ -503,7 +503,7 @@ Status: `done`
 
 完了条件:
 
-- [src/web/routes/settings/MuteSettings.svelte](/root/src/github.com/ikuradon/Resonote/src/web/routes/settings/MuteSettings.svelte) が `confirmAction` を持たない
+- [src/web/routes/settings/MuteSettings.svelte](../src/web/routes/settings/MuteSettings.svelte) が `confirmAction` を持たない
 
 作業チェックリスト:
 
@@ -529,7 +529,7 @@ Status: `done`
 
 完了条件:
 
-- [src/web/routes/notifications/+page.svelte](/root/src/github.com/ikuradon/Resonote/src/web/routes/notifications/+page.svelte) と [src/lib/components/NotificationBell.svelte](/root/src/github.com/ikuradon/Resonote/src/lib/components/NotificationBell.svelte) が同じ display-facing helper 群を使う
+- [src/web/routes/notifications/+page.svelte](../src/web/routes/notifications/+page.svelte) と [src/lib/components/NotificationBell.svelte](../src/lib/components/NotificationBell.svelte) が同じ display-facing helper 群を使う
 
 作業チェックリスト:
 
@@ -554,7 +554,7 @@ Status: `done`
 
 完了条件:
 
-- [src/lib/components/CommentCard.svelte](/root/src/github.com/ikuradon/Resonote/src/lib/components/CommentCard.svelte) が profile display rule の中心ではなくなる
+- [src/lib/components/CommentCard.svelte](../src/lib/components/CommentCard.svelte) が profile display rule の中心ではなくなる
 
 作業チェックリスト:
 
@@ -777,14 +777,14 @@ Status: `done`
 
 対象:
 
-- [ci.yml](/root/src/github.com/ikuradon/Resonote/.github/workflows/ci.yml)
-- [PULL_REQUEST_TEMPLATE.md](/root/src/github.com/ikuradon/Resonote/.github/PULL_REQUEST_TEMPLATE.md)
-- [task.yml](/root/src/github.com/ikuradon/Resonote/.github/ISSUE_TEMPLATE/task.yml)
-- [feature_request.yml](/root/src/github.com/ikuradon/Resonote/.github/ISSUE_TEMPLATE/feature_request.yml)
-- [bug_report.yml](/root/src/github.com/ikuradon/Resonote/.github/ISSUE_TEMPLATE/bug_report.yml)
-- [print-bundle-summary.mjs](/root/src/github.com/ikuradon/Resonote/scripts/print-bundle-summary.mjs)
-- [audio-embed-view-model.test.ts](/root/src/github.com/ikuradon/Resonote/src/lib/components/audio-embed-view-model.test.ts)
-- [comment-list-view-model.test.ts](/root/src/github.com/ikuradon/Resonote/src/lib/components/comment-list-view-model.test.ts)
+- [ci.yml](../.github/workflows/ci.yml)
+- [PULL_REQUEST_TEMPLATE.md](../.github/PULL_REQUEST_TEMPLATE.md)
+- [task.yml](../.github/ISSUE_TEMPLATE/task.yml)
+- [feature_request.yml](../.github/ISSUE_TEMPLATE/feature_request.yml)
+- [bug_report.yml](../.github/ISSUE_TEMPLATE/bug_report.yml)
+- [print-bundle-summary.mjs](../scripts/print-bundle-summary.mjs)
+- [audio-embed-view-model.test.ts](../src/lib/components/audio-embed-view-model.test.ts)
+- [comment-list-view-model.test.ts](../src/lib/components/comment-list-view-model.test.ts)
 
 ## 最終フェーズの運用ルール
 

@@ -557,4 +557,4 @@ default に混ぜない例:
 
 設計過程の保存用メモは以下に残す。
 
-- [2026-04-02-ndk-inspired-runtime-design.md](/root/src/github.com/ikuradon/Resonote/docs/superpowers/specs/2026-04-02-ndk-inspired-runtime-design.md)
+- [2026-04-02-ndk-inspired-runtime-design.md](2026-04-02-ndk-inspired-runtime-design.md)

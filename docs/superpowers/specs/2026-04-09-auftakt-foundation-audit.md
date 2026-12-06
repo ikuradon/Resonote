@@ -2,7 +2,7 @@
 
 ## Reliability Note
 
-このブランチは正常挙動を満たせず破棄されているため、以下は品質保証ではなく回収可能性の監査結果である。`採用` に分類した項目でも、現行 [specs.md](/root/src/github.com/ikuradon/Resonote/docs/auftakt/specs.md) に沿った再検証を必須とする。
+このブランチは正常挙動を満たせず破棄されているため、以下は品質保証ではなく回収可能性の監査結果である。`採用` に分類した項目でも、現行 [specs.md](../../auftakt/specs.md) に沿った再検証を必須とする。
 
 ## Branch Snapshot
 
