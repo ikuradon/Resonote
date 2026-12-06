@@ -314,6 +314,7 @@ jobs:
           echo "ok=true" >> "$GITHUB_OUTPUT"
 
       - name: Deploy to Cloudflare Pages
+        id: wrangler
         if: steps.final.outputs.ok == 'true'
         uses: cloudflare/wrangler-action@953926a2e2182532811c01a25e53647d93bf07c0 # v4.1.3
         with:
@@ -323,8 +324,39 @@ jobs:
           wranglerVersion: '4.88.0'
           command: pages deploy ${{ runner.temp }}/preview-site --no-bundle --project-name=${{ env.PAGES_PROJECT }} --branch=pr-${{ needs.resolve.outputs.pr }} --commit-hash=${{ needs.resolve.outputs.sha }} --commit-dirty=true
 
-      - name: Comment preview URL
+      - name: Undo deploy if the PR closed meanwhile
+        # Cleanup runs in its own sweep, so it may have finished before this
+        # upload landed. Any sweep that starts after the close lists this
+        # deployment; this check covers the case where it started earlier.
+        id: post
         if: steps.final.outputs.ok == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ needs.resolve.outputs.pr }}
+          CF_TOKEN: ${{ secrets.CLOUDFLARE_PREVIEW_API_TOKEN }}
+          CF_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_PREVIEW_ACCOUNT_ID || secrets.CLOUDFLARE_ACCOUNT_ID }}
+          DEPLOYMENT_ID: ${{ steps.wrangler.outputs.pages-deployment-id }}
+        run: |
+          set -euo pipefail
+          STATE=$(gh api "repos/$REPO/pulls/$PR_NUMBER" --jq '.state')
+          if [[ "$STATE" == open ]]; then
+            echo "open=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "open=false" >> "$GITHUB_OUTPUT"
+          if [[ ! "$DEPLOYMENT_ID" =~ ^[0-9a-f-]+$ ]]; then
+            echo "::error::PR #$PR_NUMBER closed during deploy and the deployment ID is unknown"
+            exit 1
+          fi
+          OUT=$(curl -sS --fail-with-body --retry 3 -X DELETE \
+            -H "Authorization: Bearer $CF_TOKEN" \
+            "https://api.cloudflare.com/client/v4/accounts/$CF_ACCOUNT_ID/pages/projects/$PAGES_PROJECT/deployments/$DEPLOYMENT_ID?force=true")
+          jq -e '.success == true' <<< "$OUT" > /dev/null
+          echo "::notice::PR #$PR_NUMBER closed during deploy; deleted deployment $DEPLOYMENT_ID"
+
+      - name: Comment preview URL
+        if: steps.final.outputs.ok == 'true' && steps.post.outputs.open == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ needs.resolve.outputs.pr }}
