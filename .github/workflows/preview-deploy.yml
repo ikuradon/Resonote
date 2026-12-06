@@ -207,10 +207,12 @@ jobs:
           python3 -I - "$ZIP" "$SITE_DIR" <<'PY'
           import posixpath, re, stat, sys, zipfile
           zip_path, dest = sys.argv[1], sys.argv[2]
-          name_ok = re.compile(r'^(?!.*(^|/)\.)[A-Za-z0-9._@+/-]+$')
+          # Used with fullmatch (whole string; `$` would also accept a
+          # trailing newline). No segment may start with '.'.
+          name_ok = re.compile(r'(?!.*(?:^|/)\.)[A-Za-z0-9._@+/-]+')
           type_ok = re.compile(
-              r'(^|/)(_headers|_redirects)$|\.(js|mjs|css|html|json|webmanifest|txt|xml|svg|png'
-              r'|jpe?g|gif|webp|avif|ico|woff2?|ttf|otf|map|wasm|mp3|ogg|wav)$')
+              r'(?:^|/)(?:_headers|_redirects)\Z|\.(?:js|mjs|css|html|json|webmanifest|txt|xml|svg|png'
+              r'|jpe?g|gif|webp|avif|ico|woff2?|ttf|otf|map|wasm|mp3|ogg|wav)\Z')
           with zipfile.ZipFile(zip_path) as z:
               infos = z.infolist()
               files = [i for i in infos if not i.is_dir()]
@@ -223,10 +225,17 @@ jobs:
                   bad('more than 200 MiB uncompressed')
               seen = set()
               for i in infos:
+                  # The name as stored in the archive, before zipfile
+                  # normalizes it (cuts it at a NUL, maps the OS separator,
+                  # applies a Unicode path extra field). It must already be
+                  # what gets extracted.
+                  raw = i.orig_filename
+                  if '\0' in raw or '\\' in raw or raw != i.filename:
+                      bad('entry name with NUL, backslash or rewritten path')
                   name = i.filename[:-1] if i.is_dir() else i.filename
                   # Canonical: no leading, trailing or doubled '/', no '.' or
                   # '..' segment, and each path named by exactly one entry.
-                  if (not name_ok.match(name) or len(name) > 512 or name.startswith('/')
+                  if (not name_ok.fullmatch(name) or len(name) > 512 or name.startswith('/')
                           or posixpath.normpath(name) != name or '..' in name.split('/')):
                       bad('unsafe, non-canonical or hidden path')
                   if name in seen:
