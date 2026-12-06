@@ -109,8 +109,15 @@ jobs:
           }
 
           # Mark the PR's GitHub environment inactive and update its comment.
+          # Re-check first: if the PR was reopened (and maybe redeployed)
+          # since its deployments were deleted, its new preview is left alone.
           update_github_state() {
-            local pr=$1 dids did comment_id
+            local pr=$1 dids did comment_id state
+            state=$(gh api "repos/$REPO/pulls/$pr" --jq '.state') || return 1
+            [[ "$state" == closed ]] || {
+              echo "::warning::PR #$pr was reopened during cleanup; leaving its GitHub state"
+              return 2
+            }
             dids=$(gh api --paginate "repos/$REPO/deployments?environment=preview-pr-${pr}&per_page=100" \
               --jq '.[].id') || return 1
             for did in $dids; do
@@ -162,6 +169,8 @@ jobs:
                 FAILED=1
               elif update_github_state "$PR"; then
                 echo "Cleaned up preview for PR #$PR"
+              elif (( $? == 2 )); then
+                echo "Deleted the old preview of reopened PR #$PR"
               else
                 # Nothing is left to serve; only GitHub's display is stale, and
                 # later sweeps no longer see this PR, so say so loudly.
