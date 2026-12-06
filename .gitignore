@@ -42,3 +42,7 @@ vite.config.ts.timestamp-*
 .claude/worktrees/
 e2e/helpers/*.js
 .omx/
+
+# Local command/build logs (never commit)
+logs/
+*.log

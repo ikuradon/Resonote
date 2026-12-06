@@ -1,7 +1,7 @@
 # Design Review: @ikuradon/auftakt × nostter
 
 **Date:** 2026-03-30
-**Spec:** `@~/src/github.com/ikuradon/Resonote/docs/superpowers/specs/2026-03-30-rx-nostr-event-store-design.md`
+**Spec:** `docs/superpowers/specs/2026-03-30-rx-nostr-event-store-design.md`
 **Target project:** nostter (SvelteKit Nostr client)
 
 ---

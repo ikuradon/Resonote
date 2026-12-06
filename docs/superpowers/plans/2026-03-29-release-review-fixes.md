@@ -374,7 +374,7 @@ git commit -m "refactor: extract comment VM facade to shared/browser (M-6)"
 - [ ] **Step 1: Move SoundCloudEmbed.svelte**
 
 ```bash
-cd /root/src/github.com/ikuradon/Resonote
+cd <repo>
 mv src/lib/components/SoundCloudEmbed.svelte src/features/content-resolution/ui/SoundCloudEmbed.svelte
 ```
 
