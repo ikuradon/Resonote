@@ -54,7 +54,7 @@
     "@codecov/vite-plugin": "^2.0.1",
     "@eslint/js": "^10.0.1",
     "@ikuradon/tsunagiya": "^0.4.0",
-    "@playwright/test": "^1.59.1",
+    "@playwright/test": "^1.65.2",
     "@sveltejs/adapter-cloudflare": "^7.2.8",
     "@sveltejs/kit": "^2.59.1",
     "@sveltejs/vite-plugin-svelte": "^7.1.1",
@@ -95,10 +95,10 @@
     "@ikuradon/emoji-kitchen-mart-data": "^2.0.0",
     "@konemono/nostr-login": "^1.15.7",
     "@scure/base": "^2.2.0",
-    "hono": "^4.12.18",
+    "hono": "^4.13.23",
     "idb": "^8.0.3",
     "rxjs": "^7.8.2",
-    "zod": "^4.4.3"
+    "zod": "^4.6.7"
   },
   "pnpm": {
     "onlyBuiltDependencies": [
