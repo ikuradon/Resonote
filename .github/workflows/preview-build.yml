@@ -2,9 +2,15 @@
 #
 # Runs on `pull_request`, so for fork PRs it gets a read-only token and no
 # secrets. It only builds the site and uploads it as an artifact; the
-# privileged `Preview Deploy` / `Preview Cleanup` workflows (workflow_run)
-# pick it up. Everything this workflow produces (including the workflow file
-# itself, which a fork PR can edit) is treated as untrusted downstream.
+# privileged `Preview Deploy` workflow (workflow_run) picks it up, and every
+# completed run also wakes `Preview Cleanup`. Everything a run produces is
+# treated as untrusted downstream: the deploy workflow derives the PR and SHA
+# from the GitHub API, not from this run's outputs.
+#
+# For fork PRs, `Preview Deploy` relies on this exact file (it compares its
+# blob at the PR head with the default branch): a fork site is built only
+# when a maintainer applies `ok-to-test`, so a fork run that produced a site
+# was created by that label event. Keep that property when editing this file.
 name: Preview Build
 
 on:
@@ -27,25 +33,19 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  metadata:
-    name: Record PR metadata
+  event:
+    # Always runs (and succeeds) so every PR event yields a completed run:
+    # Preview Deploy uses it to revoke stale fork approvals, Preview Cleanup
+    # uses it as a wake-up after a PR is closed.
+    name: Record PR event
     runs-on: ubuntu-latest
     steps:
-      - name: Write metadata
+      - name: Summary
         env:
+          ACTION: ${{ github.event.action }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
-          mkdir -p preview-meta
-          printf '%s\n' "$PR_NUMBER" > preview-meta/pr-number
-          printf '%s\n' "$HEAD_SHA" > preview-meta/head-sha
-
-      - name: Upload metadata
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: preview-meta
-          path: preview-meta/
-          retention-days: 3
+          echo "PR #$PR_NUMBER: $ACTION"
 
   build:
     name: Build Preview
@@ -79,6 +79,23 @@ jobs:
         run: pnpm build
         env:
           VITE_PR_NUMBER: ${{ github.event.pull_request.number }}
+
+      - name: Bundle _worker.js
+        # The adapter's _worker.js imports ../output and ../cloudflare-tmp,
+        # which are outside the upload directory. Bundle it here (no secrets
+        # in this job) so the deploy job can publish with --no-bundle and
+        # never runs a bundler on PR code.
+        run: |
+          set -euo pipefail
+          COMPAT_DATE=$(sed -nE 's/^compatibility_date *= *"([^"]+)".*/\1/p' wrangler.toml)
+          mapfile -t COMPAT_FLAGS < <(sed -nE 's/^compatibility_flags *= *\[(.*)\].*/\1/p' wrangler.toml |
+            grep -oE '"[^"]+"' | tr -d '"')
+          pnpm exec wrangler pages functions build \
+            --build-output-directory .svelte-kit/cloudflare \
+            --outdir "$RUNNER_TEMP/preview-worker" \
+            --compatibility-date "$COMPAT_DATE" \
+            --compatibility-flags "${COMPAT_FLAGS[@]}"
+          mv "$RUNNER_TEMP/preview-worker/_worker.js" .svelte-kit/cloudflare/_worker.js
 
       - name: Upload site
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
