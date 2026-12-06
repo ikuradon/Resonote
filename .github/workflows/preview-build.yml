@@ -6,8 +6,9 @@
 #   - same-repo PRs: `Preview Deploy` (workflow_run) deploys automatically;
 #   - fork PRs: a maintainer approves one exact commit by running
 #     `Preview Deploy` manually (workflow_dispatch with pr_number + head_sha).
-# `Preview Deploy` checks that a fork's run used this exact file (byte-equal
-# to main's at the PR head), so the artifact really is a build of that commit.
+# For fork PRs, `Preview Deploy` requires this file at the PR head to be
+# byte-equal to main's. That is a guard against a fork changing the build,
+# not proof of the file the run evaluated at the PR's merge ref.
 name: Preview Build
 
 on:
