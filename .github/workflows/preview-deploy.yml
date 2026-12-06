@@ -248,8 +248,9 @@ jobs:
           set -euo pipefail
           shopt -s inherit_errexit
           echo "ok=false" >> "$GITHUB_OUTPUT"
-          if [[ "$(gh api "repos/$REPO/pulls/$PR_NUMBER" |
-            jq -r --arg sha "$HEAD_SHA" '.state == "open" and .head.sha == $sha')" != true ]]; then
+          OK=$(gh api "repos/$REPO/pulls/$PR_NUMBER" |
+            jq -r --arg sha "$HEAD_SHA" '.state == "open" and .head.sha == $sha')
+          if [[ "$OK" != true ]]; then
             echo "::notice::PR #$PR_NUMBER was closed or moved to a new commit; skipping deploy"
             exit 0
           fi
@@ -286,7 +287,9 @@ jobs:
         run: |
           set -euo pipefail
           shopt -s inherit_errexit
-          if [[ "$(gh api "repos/$REPO/pulls/$PR_NUMBER" --jq '.state')" == open ]]; then
+          # Separate assignment: an API failure stops here, never deletes.
+          STATE=$(gh api "repos/$REPO/pulls/$PR_NUMBER" --jq '.state')
+          if [[ "$STATE" == open ]]; then
             echo "open=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi

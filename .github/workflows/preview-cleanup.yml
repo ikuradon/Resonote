@@ -90,7 +90,7 @@ jobs:
           # (Runs as an `if` condition, where `set -e` is off: every command
           # checks its own status.)
           cleanup_pr() {
-            local pr=$1 ids id dids did comment_id
+            local pr=$1 ids id dids did comment_id state
             dids=$(gh api --paginate "repos/$REPO/deployments?environment=preview-pr-${pr}&per_page=100" \
               --jq '.[].id') || return 1
             for did in $dids; do
@@ -108,7 +108,8 @@ jobs:
             fi
 
             # Re-check right before deleting: the PR must still be closed.
-            [[ "$(gh api "repos/$REPO/pulls/$pr" --jq '.state')" == closed ]] || {
+            state=$(gh api "repos/$REPO/pulls/$pr" --jq '.state') || return 1
+            [[ "$state" == closed ]] || {
               echo "::warning::PR #$pr was reopened during cleanup; not deleting"
               return 2
             }
