@@ -159,7 +159,7 @@ rg -n '\$lib/i18n/(t|locales)\.js|\.\./i18n/(t|locales)\.js' src --glob '!**/*.t
 
 - [audio-embed-view-model.svelte.ts](../src/lib/components/audio-embed-view-model.svelte.ts)
   - `AudioEmbed.svelte` 専用の DOM / media element orchestration なので component-local のままにする
-- [comment-list-view-model.svelte.ts](../src/lib/components/comment-list-view-model.svelte.ts)
+- [comment-list-view-model.svelte.ts](../src/features/comments/ui/comment-list-view-model.svelte.ts)
   - `CommentList.svelte` 専用の rendering coordination なので component-local のままにする
 - [emoji-popover-id.ts](../src/lib/components/emoji-popover-id.ts)
   - browser/shared ownership を要しない presentation helper なので local に残す
@@ -167,7 +167,7 @@ rg -n '\$lib/i18n/(t|locales)\.js|\.\./i18n/(t|locales)\.js' src --glob '!**/*.t
 関連テスト:
 
 - [audio-embed-view-model.test.ts](../src/lib/components/audio-embed-view-model.test.ts)
-- [comment-list-view-model.test.ts](../src/lib/components/comment-list-view-model.test.ts)
+- [comment-list-view-model.test.ts](../src/features/comments/ui/comment-list-view-model.test.ts)
 
 判断基準:
 
@@ -221,9 +221,9 @@ stop condition はすでに満たしていますが、「意図的 residual も 
 
 タスク:
 
-- [x] `src/shared/browser/locale.svelte.ts` を追加し、[src/lib/stores/locale.svelte.ts](../src/lib/stores/locale.svelte.ts) の実装を移した
-- [x] `src/shared/browser/toast.svelte.ts` を追加し、[src/lib/stores/toast.svelte.ts](../src/lib/stores/toast.svelte.ts) の実装を移した
-- [x] `src/shared/browser/dev-tools.svelte.ts` を追加し、[src/lib/stores/dev-tools.svelte.ts](../src/lib/stores/dev-tools.svelte.ts) の実装を移した
+- [x] `src/shared/browser/locale.svelte.ts` を追加し、`src/lib/stores/locale.svelte.ts` の実装を移した
+- [x] `src/shared/browser/toast.svelte.ts` を追加し、`src/lib/stores/toast.svelte.ts` の実装を移した
+- [x] `src/shared/browser/dev-tools.svelte.ts` を追加し、`src/lib/stores/dev-tools.svelte.ts` の実装を移した
 - [x] [src/shared/browser/locale.ts](../src/shared/browser/locale.ts), [src/shared/browser/toast.ts](../src/shared/browser/toast.ts), [src/shared/browser/dev-tools.ts](../src/shared/browser/dev-tools.ts) を local owner を向く形に変えた
 - [x] 対応する test を `shared/browser` 側へ移した
 
@@ -239,7 +239,7 @@ stop condition はすでに満たしていますが、「意図的 residual も 
 
 タスク:
 
-- [x] `src/shared/i18n/t.ts` を追加し、[src/lib/i18n/t.ts](../src/lib/i18n/t.ts) の runtime ownership を移した
+- [x] `src/shared/i18n/t.ts` を追加し、`src/lib/i18n/t.ts` の runtime ownership を移した
 - [x] `src/shared/i18n/locales.ts` と message JSON の置き場所を `shared/i18n` へ寄せた
 - [x] route / component / feature / app の `t()` import を `$shared/i18n/t.js` へ揃えた
 - [x] `lib/i18n/t.ts` を interop wrapper にせず削除した
@@ -257,7 +257,7 @@ stop condition はすでに満たしていますが、「意図的 residual も 
 タスク:
 
 - [x] `src/shared/browser/emoji-mart.svelte.ts` と公開 entrypoint を追加した
-- [x] [src/lib/stores/emoji-mart-preload.svelte.ts](../src/lib/stores/emoji-mart-preload.svelte.ts) の IndexedDB cache / dynamic import / delayed cache write を移した
+- [x] `src/lib/stores/emoji-mart-preload.svelte.ts` の IndexedDB cache / dynamic import / delayed cache write を移した
 - [x] [src/lib/components/EmojiPicker.svelte](../src/lib/components/EmojiPicker.svelte) と [src/lib/components/EmojiPickerPopover.svelte](../src/lib/components/EmojiPickerPopover.svelte) を `$shared/browser/emoji-mart.js` と `$shared/i18n/t.js` に揃えた
 - [x] cache hit / cache miss / preload idempotency / delayed cache write の test を追加した
 
@@ -320,7 +320,7 @@ stop condition はすでに満たしていますが、局所的な rough edge �
 | -------------------------------------------- | ------ | ------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Cleanup 1: Thin Confirm Facade Removal       | `done` | route に残る `ConfirmDialog` prop shaping をゼロにした                                     | [src/web/routes/profile/[id]/+page.svelte](../src/web/routes/profile/[id]/+page.svelte), [src/web/routes/settings/MuteSettings.svelte](../src/web/routes/settings/MuteSettings.svelte) |
 | Cleanup 2: Dev Tools Bridge化                | `done` | settings route から direct `dev-tools` store import を外した                               | [src/web/routes/settings/DeveloperTools.svelte](../src/web/routes/settings/DeveloperTools.svelte)                                                                                      |
-| Cleanup 3: Comment Profile Preload Ownership | `done` | `CommentList` support VM に残っていた `fetchProfiles()` preload を feature helper へ移した | [src/lib/components/comment-list-view-model.svelte.ts](../src/lib/components/comment-list-view-model.svelte.ts)                                                                        |
+| Cleanup 3: Comment Profile Preload Ownership | `done` | `CommentList` support VM に残っていた `fetchProfiles()` preload を feature helper へ移した | [src/features/comments/ui/comment-list-view-model.svelte.ts](../src/features/comments/ui/comment-list-view-model.svelte.ts)                                                            |
 | Cleanup 4: Playbook Timer Helper化           | `done` | demo/playbook の raw interval を shared helper に揃えた                                    | [src/web/routes/playbook/playbook-content-view-model.svelte.ts](../src/web/routes/playbook/playbook-content-view-model.svelte.ts)                                                      |
 | Cleanup 5: Relay / Podbean Support Logic     | `done` | low-level lifecycle/bootstrap を helper または bootstrap 側へ寄せた                        | [src/lib/components/RelayStatus.svelte](../src/lib/components/RelayStatus.svelte), [src/lib/components/PodbeanEmbed.svelte](../src/lib/components/PodbeanEmbed.svelte)                 |
 | Cleanup 6: Final Sweep                       | `done` | residual 検索結果と検証結果を最新化した                                                    | residual grep 一式                                                                                                                                                                     |
@@ -383,7 +383,7 @@ stop condition はすでに満たしていますが、局所的な rough edge �
 タスク:
 
 - [x] `fetchProfiles(pubkeys)` を feature comments 側の preload helper へ移すか、`$shared/browser/profile` に batch preload helper を追加する
-- [x] [src/lib/components/comment-list-view-model.svelte.ts](../src/lib/components/comment-list-view-model.svelte.ts) は preload trigger ではなく selector と interaction だけを持つ形にする
+- [x] [src/features/comments/ui/comment-list-view-model.svelte.ts](../src/features/comments/ui/comment-list-view-model.svelte.ts) は preload trigger ではなく selector と interaction だけを持つ形にする
 - [x] `CommentList` の profile preload が route / feature / shared のどこに属するかを README/CLAUDE に短く反映する
 
 完了条件:
@@ -784,7 +784,7 @@ Status: `done`
 - [bug_report.yml](../.github/ISSUE_TEMPLATE/bug_report.yml)
 - [print-bundle-summary.mjs](../scripts/print-bundle-summary.mjs)
 - [audio-embed-view-model.test.ts](../src/lib/components/audio-embed-view-model.test.ts)
-- [comment-list-view-model.test.ts](../src/lib/components/comment-list-view-model.test.ts)
+- [comment-list-view-model.test.ts](../src/features/comments/ui/comment-list-view-model.test.ts)
 
 ## 最終フェーズの運用ルール
 

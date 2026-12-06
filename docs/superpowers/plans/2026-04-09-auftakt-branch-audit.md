@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** `feat/auftakt-foundation` と `feat/auftakt-migration` を「正常実装ではない破棄済みブランチ」として監査し、現行 [docs/auftakt/specs.md](../../auftakt/specs.md) に対する再利用候補と破棄対象を分類する。
+**Goal:** `feat/auftakt-foundation` と `feat/auftakt-migration` を「正常実装ではない破棄済みブランチ」として監査し、現行 [docs/auftakt/spec.md](../../auftakt/spec.md) に対する再利用候補と破棄対象を分類する。
 
 **Architecture:** ブランチのコードは復活前提で扱わず、現行仕様を基準に `採用 / 参考再実装 / 破棄` の 3 区分で監査する。先にファイル棚卸しと仕様矛盾の一覧を作り、その後に回収順序を `tests -> transport/store/sync の部品 -> facade/write path -> app migration hints` の順で決める。
 
