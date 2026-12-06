@@ -1,84 +1,315 @@
+# Privileged half of the PR preview pipeline. Runs from the default branch
+# with the preview credential and never checks out, builds, bundles or runs
+# PR code: it only uploads a `Preview Build` artifact to Cloudflare Pages.
+#
+#   - Same-repo PRs: automatic, via `workflow_run` after `Preview Build`.
+#   - Fork PRs: never automatic. A maintainer (only users with write access
+#     can run workflows) approves one exact commit:
+#       gh workflow run preview-deploy.yml -f pr_number=<N> -f head_sha=<SHA>
+#     The deploy uses the `Preview Build` run for exactly that SHA, and only
+#     if that run used main's preview-build.yml byte-for-byte.
+#
+# PR number and SHA come only from the workflow_run payload, the dispatch
+# inputs and the GitHub API. The artifact is checked (zip listing, sizes,
+# types) before extraction and before any Cloudflare credential is in scope.
+# The credential is CLOUDFLARE_PREVIEW_API_TOKEN, never the production one.
 name: Preview Deploy
 
 on:
-  pull_request_target:
-    types: [opened, synchronize, reopened, labeled]
-    branches: [main]
+  workflow_run:
+    workflows: [Preview Build]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: Fork PR number to preview
+        required: true
+      head_sha:
+        description: Full 40-character commit SHA you reviewed (the PR head)
+        required: true
 
-concurrency:
-  group: preview-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
+permissions: {}
+
+env:
+  BUILD_WORKFLOW: .github/workflows/preview-build.yml
+  PAGES_PROJECT: resonote-preview
 
 jobs:
-  remove-label-on-update:
-    name: Remove ok-to-test on update
-    if: |
-      github.event.action == 'synchronize' &&
-      github.event.pull_request.head.repo.full_name != github.repository
+  resolve:
+    name: Resolve PR
+    if: >-
+      (github.event_name == 'workflow_run' &&
+       github.event.workflow_run.event == 'pull_request' &&
+       github.event.workflow_run.conclusion == 'success') ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
     permissions:
-      pull-requests: write
+      actions: read
+      contents: read
+      pull-requests: write # approval-instructions comment on fork PRs
+    outputs:
+      deploy: ${{ steps.resolve.outputs.deploy }}
+      pr: ${{ steps.resolve.outputs.pr }}
+      sha: ${{ steps.resolve.outputs.sha }}
+      run_id: ${{ steps.resolve.outputs.run_id }}
     steps:
-      - name: Remove ok-to-test label
+      - name: Resolve PR, build run and approval
+        id: resolve
         env:
           GH_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
           REPO: ${{ github.repository }}
+          DEFAULT_SHA: ${{ github.sha }}
+          EVENT: ${{ github.event_name }}
+          IN_PR: ${{ inputs.pr_number }}
+          IN_SHA: ${{ inputs.head_sha }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_SHA: ${{ github.event.workflow_run.head_sha }}
+          RUN_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          RUN_REPO: ${{ github.event.workflow_run.head_repository.full_name }}
+          RUN_OWNER: ${{ github.event.workflow_run.head_repository.owner.login }}
         run: |
-          gh pr edit "$PR_NUMBER" --remove-label "ok-to-test" --repo "$REPO" 2>/dev/null || true
+          set -euo pipefail
+          shopt -s inherit_errexit
+          echo "deploy=false" >> "$GITHUB_OUTPUT"
 
-  deploy-preview:
+          if [[ "$EVENT" == workflow_run ]]; then
+            # Automatic path: resolve the PR from the trusted run payload.
+            PR=$(gh api -X GET "repos/$REPO/pulls" -f state=open -f base=main \
+              -f head="$RUN_OWNER:$RUN_BRANCH" -f per_page=100 |
+              jq -r --arg repo "$RUN_REPO" --arg sha "$RUN_SHA" \
+                '[.[] | select(.head.repo.full_name == $repo and .head.sha == $sha)] |
+                 if length == 1 then .[0].number else "" end')
+            if [[ -z "$PR" ]]; then
+              echo "::notice::Run is not the current head of exactly one open PR; skipping"
+              exit 0
+            fi
+            SHA=$RUN_SHA
+            if [[ "$RUN_REPO" != "$REPO" ]]; then
+              # Fork PR: never deployed automatically. Tell maintainers how
+              # to approve this exact commit.
+              BODY="<!-- preview-deploy -->
+          ## Preview Deploy
+
+          Fork PR: previews are deployed only after a maintainer reviews this commit and runs:
+
+          \`\`\`
+          gh workflow run preview-deploy.yml -R $REPO -f pr_number=$PR -f head_sha=$SHA
+          \`\`\`"
+              COMMENT_ID=$(gh api "repos/$REPO/issues/$PR/comments" --paginate \
+                --jq '.[] | select((.user.login | startswith("github-actions")) and (.body | contains("<!-- preview-deploy -->"))) | .id' |
+                tail -n 1)
+              if [[ -n "$COMMENT_ID" ]]; then
+                gh api "repos/$REPO/issues/comments/$COMMENT_ID" -X PATCH -f body="$BODY" --silent
+              else
+                gh api "repos/$REPO/issues/$PR/comments" -f body="$BODY" --silent
+              fi
+              exit 0
+            fi
+          else
+            # Maintainer approval: inputs name one PR and one exact commit.
+            [[ "$IN_PR" =~ ^[1-9][0-9]{0,9}$ ]] || { echo "::error::pr_number must be a number"; exit 1; }
+            [[ "$IN_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::head_sha must be a full 40-character SHA"; exit 1; }
+            PR=$IN_PR
+            SHA=$IN_SHA
+            PR_JSON=$(gh api "repos/$REPO/pulls/$PR")
+            if [[ "$(jq -r --arg sha "$SHA" '.state == "open" and .base.ref == "main" and .head.sha == $sha' <<< "$PR_JSON")" != true ]]; then
+              echo "::error::PR #$PR is not open against main with head $SHA"
+              exit 1
+            fi
+            HEAD_REPO=$(jq -r '.head.repo.full_name' <<< "$PR_JSON")
+            # The latest successful Preview Build run for exactly this commit.
+            RUN_ID=$(gh api "repos/$REPO/actions/workflows/preview-build.yml/runs?head_sha=$SHA&event=pull_request&status=success&per_page=100" |
+              jq -r --arg repo "$HEAD_REPO" --arg path "$BUILD_WORKFLOW" \
+                '[.workflow_runs[] | select(.head_repository.full_name == $repo and .path == $path)] | first | .id // ""')
+            if [[ -z "$RUN_ID" ]]; then
+              echo "::error::No successful Preview Build run for $SHA yet"
+              exit 1
+            fi
+            if [[ "$HEAD_REPO" != "$REPO" ]]; then
+              # A fork controls the workflow file of its own runs. Require
+              # the file at this commit to be byte-identical to main's, so
+              # the artifact is main's build of exactly this commit.
+              MAIN_BLOB=$(gh api "repos/$REPO/contents/$BUILD_WORKFLOW?ref=$DEFAULT_SHA" --jq '.sha')
+              HEAD_BLOB=$(gh api "repos/$REPO/contents/$BUILD_WORKFLOW?ref=$SHA" --jq '.sha')
+              if [[ "$HEAD_BLOB" != "$MAIN_BLOB" ]]; then
+                echo "::error::This PR changes $BUILD_WORKFLOW; fork previews are not available for it"
+                exit 1
+              fi
+            fi
+          fi
+
+          {
+            echo "deploy=true"
+            echo "pr=$PR"
+            echo "sha=$SHA"
+            echo "run_id=$RUN_ID"
+          } >> "$GITHUB_OUTPUT"
+
+  deploy:
     name: Deploy Preview
-    if: |
-      (github.event.action != 'labeled' && github.event.pull_request.head.repo.full_name == github.repository) ||
-      (github.event.action == 'labeled' && github.event.label.name == 'ok-to-test' && github.event.pull_request.head.repo.full_name != github.repository)
+    needs: resolve
+    if: needs.resolve.outputs.deploy == 'true'
     runs-on: ubuntu-latest
     permissions:
+      actions: read
       contents: read
-      pull-requests: write
       deployments: write
+      pull-requests: write
+    concurrency:
+      group: preview-${{ needs.resolve.outputs.pr }}
+      cancel-in-progress: false
     environment:
-      name: preview-pr-${{ github.event.pull_request.number }}
-      url: https://pr-${{ github.event.pull_request.number }}.resonote-preview.pages.dev
+      name: preview-pr-${{ needs.resolve.outputs.pr }}
+      url: https://pr-${{ needs.resolve.outputs.pr }}.resonote-preview.pages.dev
+    env:
+      PR_NUMBER: ${{ needs.resolve.outputs.pr }}
+      HEAD_SHA: ${{ needs.resolve.outputs.sha }}
+      REPO: ${{ github.repository }}
+      GH_TOKEN: ${{ github.token }}
     steps:
-      - name: Checkout PR head
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-        with:
-          ref: ${{ github.event.pull_request.head.sha }}
-
-      - uses: pnpm/action-setup@91ab88e2619ed1f46221f0ba42d1492c02baf788 # v6.0.6
-        with:
-          version: 10.33.2
-
-      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
-        with:
-          node-version: 24
-          cache: pnpm
-
-      - run: pnpm install --frozen-lockfile
-
-      - name: Build
-        run: pnpm build
+      - name: Check deploy credentials
+        id: creds
         env:
-          VITE_PR_NUMBER: ${{ github.event.pull_request.number }}
+          HAS_TOKEN: ${{ secrets.CLOUDFLARE_PREVIEW_API_TOKEN != '' }}
+        run: |
+          # Dependabot-triggered runs get no secrets, and previews stay off
+          # until the owner adds the preview-only token.
+          if [[ "$HAS_TOKEN" != true ]]; then
+            echo "::notice::CLOUDFLARE_PREVIEW_API_TOKEN is not available to this run; skipping deploy"
+          fi
+          echo "ok=$HAS_TOKEN" >> "$GITHUB_OUTPUT"
+
+      - name: Fetch and validate artifact (no Cloudflare credential in scope)
+        if: steps.creds.outputs.ok == 'true'
+        env:
+          RUN_ID: ${{ needs.resolve.outputs.run_id }}
+          SITE_DIR: ${{ runner.temp }}/preview-site
+          ZIP: ${{ runner.temp }}/preview-site.zip
+          DEFAULT_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          shopt -s inherit_errexit
+          ART=$(gh api "repos/$REPO/actions/runs/$RUN_ID/artifacts?per_page=100" \
+            --jq '[.artifacts[] | select(.name == "preview-site" and (.expired | not))] | if length == 1 then .[0] else empty end')
+          [[ -n "$ART" ]] || { echo "::error::Run $RUN_ID has no single preview-site artifact"; exit 1; }
+          (( $(jq '.size_in_bytes' <<< "$ART") <= 100 * 1024 * 1024 )) || { echo "::error::Artifact too large"; exit 1; }
+          gh api "repos/$REPO/actions/artifacts/$(jq '.id' <<< "$ART")/zip" > "$ZIP"
+
+          # Check the whole zip listing before extracting anything.
+          python3 -I - "$ZIP" "$SITE_DIR" <<'PY'
+          import re, stat, sys, zipfile
+          zip_path, dest = sys.argv[1], sys.argv[2]
+          name_ok = re.compile(r'^(?!.*(^|/)\.)[A-Za-z0-9._@+/-]+$')
+          type_ok = re.compile(
+              r'(^|/)(_headers|_redirects)$|\.(js|mjs|css|html|json|webmanifest|txt|xml|svg|png'
+              r'|jpe?g|gif|webp|avif|ico|woff2?|ttf|otf|map|wasm|mp3|ogg|wav)$')
+          with zipfile.ZipFile(zip_path) as z:
+              infos = z.infolist()
+              files = [i for i in infos if not i.is_dir()]
+              def bad(msg):
+                  sys.exit(f'::error::Artifact rejected: {msg}')
+              if len(files) > 20000:
+                  bad('more than 20000 files')
+              if sum(i.file_size for i in files) > 200 * 1024 * 1024:
+                  bad('more than 200 MiB uncompressed')
+              for i in infos:
+                  name = i.filename.rstrip('/')
+                  if not name_ok.match(name) or name.startswith('/') or '..' in name.split('/'):
+                      bad('unsafe path or hidden file')
+                  if stat.S_ISLNK(i.external_attr >> 16):
+                      bad('symlink')
+                  if name == 'functions' or name.startswith('functions/'):
+                      bad('functions/ is not allowed')
+              for i in files:
+                  if i.file_size > 25 * 1024 * 1024:
+                      bad('file larger than 25 MiB')
+                  if not type_ok.search(i.filename):
+                      bad('unexpected file type')
+              if any(i.filename.startswith('_worker.js/') for i in infos):
+                  bad('_worker.js must be a single file')
+              z.extractall(dest)
+          print(f'Artifact OK: {len(files)} files')
+          PY
+
+          # wrangler.toml (compat date/flags) from the default branch. This
+          # directory holds nothing else, so wrangler finds no project code.
+          mkdir preview-deploy-root
+          gh api "repos/$REPO/contents/wrangler.toml?ref=$DEFAULT_SHA" \
+            -H 'Accept: application/vnd.github.raw' > preview-deploy-root/wrangler.toml
+
+      - name: Final check right before deploy
+        # After every wait (concurrency, runner, environment). Fails closed.
+        id: final
+        if: steps.creds.outputs.ok == 'true'
+        env:
+          CF_TOKEN: ${{ secrets.CLOUDFLARE_PREVIEW_API_TOKEN }}
+          CF_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_PREVIEW_ACCOUNT_ID || secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          shopt -s inherit_errexit
+          echo "ok=false" >> "$GITHUB_OUTPUT"
+          OK=$(gh api "repos/$REPO/pulls/$PR_NUMBER" |
+            jq -r --arg sha "$HEAD_SHA" '.state == "open" and .head.sha == $sha')
+          if [[ "$OK" != true ]]; then
+            echo "::notice::PR #$PR_NUMBER was closed or moved to a new commit; skipping deploy"
+            exit 0
+          fi
+          # pr-<N> must be a preview branch of the project, never production.
+          PROD_BRANCH=$(curl -sS --fail-with-body -H "Authorization: Bearer $CF_TOKEN" \
+            "https://api.cloudflare.com/client/v4/accounts/$CF_ACCOUNT_ID/pages/projects/$PAGES_PROJECT" |
+            jq -er '.result.production_branch')
+          if [[ "$PROD_BRANCH" == "pr-$PR_NUMBER" ]]; then
+            echo "::error::pr-$PR_NUMBER is the production branch of $PAGES_PROJECT; refusing to deploy"
+            exit 1
+          fi
+          echo "ok=true" >> "$GITHUB_OUTPUT"
 
       - name: Deploy to Cloudflare Pages
-        uses: cloudflare/wrangler-action@v3
+        id: wrangler
+        if: steps.final.outputs.ok == 'true'
+        uses: cloudflare/wrangler-action@953926a2e2182532811c01a25e53647d93bf07c0 # v4.1.3
         with:
-          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          command: pages deploy .svelte-kit/cloudflare --project-name=resonote-preview --branch=pr-${{ github.event.pull_request.number }}
-          wranglerVersion: '4'
+          apiToken: ${{ secrets.CLOUDFLARE_PREVIEW_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_PREVIEW_ACCOUNT_ID || secrets.CLOUDFLARE_ACCOUNT_ID }}
+          workingDirectory: preview-deploy-root
+          wranglerVersion: '4.88.0'
+          command: pages deploy ${{ runner.temp }}/preview-site --no-bundle --project-name=${{ env.PAGES_PROJECT }} --branch=pr-${{ needs.resolve.outputs.pr }} --commit-hash=${{ needs.resolve.outputs.sha }} --commit-dirty=true
+
+      - name: Undo deploy if the PR closed meanwhile
+        # Cleanup is a separate sweep and may have run before this upload
+        # landed; any sweep that starts after the close sees it anyway.
+        id: post
+        if: steps.final.outputs.ok == 'true'
+        env:
+          CF_TOKEN: ${{ secrets.CLOUDFLARE_PREVIEW_API_TOKEN }}
+          CF_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_PREVIEW_ACCOUNT_ID || secrets.CLOUDFLARE_ACCOUNT_ID }}
+          DEPLOYMENT_ID: ${{ steps.wrangler.outputs.pages-deployment-id }}
+        run: |
+          set -euo pipefail
+          shopt -s inherit_errexit
+          # Separate assignment: an API failure stops here, never deletes.
+          STATE=$(gh api "repos/$REPO/pulls/$PR_NUMBER" --jq '.state')
+          if [[ "$STATE" == open ]]; then
+            echo "open=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "open=false" >> "$GITHUB_OUTPUT"
+          [[ "$DEPLOYMENT_ID" =~ ^[0-9a-f-]+$ ]] || { echo "::error::PR closed during deploy; deployment ID unknown"; exit 1; }
+          URL="https://api.cloudflare.com/client/v4/accounts/$CF_ACCOUNT_ID/pages/projects/$PAGES_PROJECT/deployments/$DEPLOYMENT_ID"
+          # Only delete what this job created: a preview of pr-<N> in this project.
+          curl -sS --fail-with-body -H "Authorization: Bearer $CF_TOKEN" "$URL" |
+            jq -e --arg p "$PAGES_PROJECT" --arg b "pr-$PR_NUMBER" \
+              '.result.environment == "preview" and .result.project_name == $p and .result.deployment_trigger.metadata.branch == $b' > /dev/null
+          curl -sS --fail-with-body -X DELETE -H "Authorization: Bearer $CF_TOKEN" "$URL?force=true" |
+            jq -e '.success == true' > /dev/null
+          echo "::notice::PR #$PR_NUMBER closed during deploy; deleted deployment $DEPLOYMENT_ID"
 
       - name: Comment preview URL
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          REPO: ${{ github.repository }}
-          COMMIT_SHA: ${{ github.event.pull_request.head.sha }}
+        if: steps.post.outputs.open == 'true'
         run: |
+          set -euo pipefail
           PREVIEW_URL="https://pr-${PR_NUMBER}.resonote-preview.pages.dev"
-          SHORT_SHA="${COMMIT_SHA::7}"
+          SHORT_SHA="${HEAD_SHA::7}"
           TIMESTAMP=$(date -u '+%Y-%m-%d %H:%M UTC')
           BODY="<!-- preview-deploy -->
           ## Preview Deploy
@@ -90,11 +321,12 @@ jobs:
           | **Updated** | ${TIMESTAMP} |"
 
           # Update existing comment or create new one
-          COMMENT_ID=$(gh api "repos/$REPO/issues/${PR_NUMBER}/comments?per_page=100" \
-            --jq '[.[] | select((.user.login | startswith("github-actions")) and (.body | contains("<!-- preview-deploy -->"))) | .id] | last // ""')
+          COMMENT_ID=$(gh api "repos/$REPO/issues/${PR_NUMBER}/comments" --paginate \
+            --jq '.[] | select((.user.login | startswith("github-actions")) and (.body | contains("<!-- preview-deploy -->"))) | .id' |
+            tail -n 1)
 
           if [[ -n "$COMMENT_ID" ]]; then
             gh api "repos/$REPO/issues/comments/$COMMENT_ID" -X PATCH -f body="$BODY" --silent
           else
-            gh pr comment "$PR_NUMBER" --body "$BODY" --repo "$REPO"
+            gh api "repos/$REPO/issues/${PR_NUMBER}/comments" -f body="$BODY" --silent
           fi

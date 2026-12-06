@@ -1,0 +1,85 @@
+# Unprivileged half of the PR preview pipeline.
+#
+# Runs on `pull_request`: for fork PRs it gets a read-only token, no secrets
+# and a PR-scoped cache, exactly like normal CI. It builds the PR and uploads
+# the site as the `preview-site` artifact. Nothing is deployed from here:
+#   - same-repo PRs: `Preview Deploy` (workflow_run) deploys automatically;
+#   - fork PRs: a maintainer approves one exact commit by running
+#     `Preview Deploy` manually (workflow_dispatch with pr_number + head_sha).
+# `Preview Deploy` checks that a fork's run used this exact file (byte-equal
+# to main's at the PR head), so the artifact really is a build of that commit.
+name: Preview Build
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, closed]
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: preview-build-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  closed:
+    # Lets the closed event produce a completed run, which wakes up
+    # `Preview Cleanup`.
+    name: PR closed
+    if: github.event.action == 'closed'
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "PR closed"
+
+  build:
+    name: Build Preview
+    if: github.event.action != 'closed'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout PR head
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@91ab88e2619ed1f46221f0ba42d1492c02baf788 # v6.0.6
+        with:
+          version: 10.33.2
+
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Build
+        run: pnpm build
+        env:
+          VITE_PR_NUMBER: ${{ github.event.pull_request.number }}
+
+      - name: Bundle _worker.js
+        # The adapter's _worker.js imports ../output and ../cloudflare-tmp,
+        # which are outside the upload directory. Bundle it here (no secrets
+        # in this job) so the deploy job can publish with --no-bundle and
+        # never runs a bundler on PR code.
+        run: |
+          set -euo pipefail
+          COMPAT_DATE=$(sed -nE 's/^compatibility_date *= *"([^"]+)".*/\1/p' wrangler.toml)
+          mapfile -t COMPAT_FLAGS < <(sed -nE 's/^compatibility_flags *= *\[(.*)\].*/\1/p' wrangler.toml |
+            grep -oE '"[^"]+"' | tr -d '"')
+          pnpm exec wrangler pages functions build \
+            --build-output-directory .svelte-kit/cloudflare \
+            --outdir "$RUNNER_TEMP/preview-worker" \
+            --compatibility-date "$COMPAT_DATE" \
+            --compatibility-flags "${COMPAT_FLAGS[@]}"
+          mv "$RUNNER_TEMP/preview-worker/_worker.js" .svelte-kit/cloudflare/_worker.js
+
+      - name: Upload site
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: preview-site
+          path: .svelte-kit/cloudflare/
+          if-no-files-found: error
+          retention-days: 7

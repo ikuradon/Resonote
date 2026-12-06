@@ -1,62 +1,164 @@
+# Removes previews of closed PRs.
+#
+# Metadata-free sweep: nothing from any PR run is read. Every completed
+# `Preview Build` run (including the one for the `closed` event) only wakes
+# this workflow up; a daily schedule and manual dispatch catch anything
+# missed. The sweep lists the `resonote-preview` deployments of every
+# `pr-<N>` branch from the Cloudflare API, re-checks with the GitHub API right
+# before deleting that PR <N> is closed, deletes those deployments by ID,
+# verifies they are gone, and fails loudly on any error. It never runs PR
+# code, so it works the same for fork PRs.
 name: Preview Cleanup
 
 on:
-  pull_request_target:
-    types: [closed]
-    branches: [main]
+  workflow_run:
+    workflows: [Preview Build]
+    types: [completed]
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+
+permissions: {}
 
 concurrency:
-  group: preview-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
+  group: preview-cleanup
+  cancel-in-progress: false
 
 jobs:
   cleanup:
-    name: Delete Preview Deployment
+    name: Delete previews of closed PRs
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.event == 'pull_request'
     runs-on: ubuntu-latest
     permissions:
-      pull-requests: write
       deployments: write
+      pull-requests: write
     steps:
-      - name: Delete Cloudflare preview deployments
+      - name: Sweep closed PR previews
         env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-        run: |
-          BRANCH="pr-${PR_NUMBER}"
-          DEPLOY_IDS=$(npx wrangler@4 pages deployment list --project-name=resonote-preview \
-            --json 2>/dev/null | jq -r --arg branch "$BRANCH" \
-            '[.[] | select(.deployment_trigger.metadata.branch == $branch) | .id] | .[]' 2>/dev/null || true)
-          for DEPLOY_ID in $DEPLOY_IDS; do
-            npx wrangler@4 pages deployment delete "$DEPLOY_ID" --project-name=resonote-preview --yes || true
-          done
-
-      - name: Deactivate GitHub environment
-        env:
+          CF_TOKEN: ${{ secrets.CLOUDFLARE_PREVIEW_API_TOKEN }}
+          CF_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_PREVIEW_ACCOUNT_ID || secrets.CLOUDFLARE_ACCOUNT_ID }}
           GH_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
           REPO: ${{ github.repository }}
+          PAGES_PROJECT: resonote-preview
         run: |
-          ENV_NAME="preview-pr-${PR_NUMBER}"
-          DEPLOY_IDS=$(gh api "repos/$REPO/deployments?environment=$ENV_NAME&per_page=100" \
-            --jq '.[].id' 2>/dev/null || true)
-          for DID in $DEPLOY_IDS; do
-            gh api "repos/$REPO/deployments/$DID/statuses" \
-              -X POST -f state=inactive --silent 2>/dev/null || true
-          done
+          set -euo pipefail
+          # Make failures inside $(...) fatal too.
+          shopt -s inherit_errexit
+          if [[ -z "$CF_TOKEN" || -z "$CF_ACCOUNT_ID" ]]; then
+            echo "::notice::CLOUDFLARE_PREVIEW_API_TOKEN / account ID not available; skipping cleanup"
+            exit 0
+          fi
+          API="https://api.cloudflare.com/client/v4/accounts/$CF_ACCOUNT_ID/pages/projects/$PAGES_PROJECT/deployments"
 
-      - name: Update preview comment
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          REPO: ${{ github.repository }}
-        run: |
-          COMMENT_ID=$(gh api "repos/$REPO/issues/${PR_NUMBER}/comments" --paginate \
-            --jq '[.[] | select((.user.login | startswith("github-actions")) and (.body | contains("<!-- preview-deploy -->"))) | .id] | last // ""')
-          if [[ -n "$COMMENT_ID" ]]; then
-            gh api "repos/$REPO/issues/comments/$COMMENT_ID" -X PATCH \
-              -f body="<!-- preview-deploy -->
+          # Cloudflare API call; fails unless HTTP 2xx and "success": true.
+          cf() {
+            local out
+            if ! out=$(curl -sS --fail-with-body --retry 3 -X "$1" \
+              -H "Authorization: Bearer $CF_TOKEN" "$2"); then
+              echo "::error::Cloudflare API $1 failed" >&2
+              jq -c '.errors' <<< "$out" >&2 2>/dev/null || true
+              return 1
+            fi
+            if ! jq -e '.success == true' <<< "$out" > /dev/null; then
+              echo "::error::Cloudflare API $1 returned success=false" >&2
+              jq -c '.errors' <<< "$out" >&2 || true
+              return 1
+            fi
+            printf '%s' "$out"
+          }
+
+          # Paginated list of this project's preview deployments as
+          # "id<TAB>branch". Each returned deployment is checked: only
+          # environment == preview in project $PAGES_PROJECT is listed.
+          list_preview_deployments() {
+            local page=1 resp count
+            while :; do
+              resp=$(cf GET "$API?env=preview&per_page=25&page=$page")
+              jq -r --arg p "$PAGES_PROJECT" '.result[]
+                | select(.environment == "preview" and .project_name == $p)
+                | [.id, (.deployment_trigger.metadata.branch // "")] | @tsv' <<< "$resp"
+              count=$(jq '.result | length' <<< "$resp")
+              (( count < 25 )) && break
+              page=$((page + 1))
+              (( page <= 1000 )) || { echo "::error::Too many deployment pages" >&2; return 1; }
+            done
+          }
+
+          # Clean up one closed PR. GitHub side first: it is idempotent, and
+          # if it fails the Cloudflare deployments are still there, so the
+          # next sweep finds this PR again and retries everything.
+          # (Runs as an `if` condition, where `set -e` is off: every command
+          # checks its own status.)
+          cleanup_pr() {
+            local pr=$1 ids id dids did comment_id state
+            dids=$(gh api --paginate "repos/$REPO/deployments?environment=preview-pr-${pr}&per_page=100" \
+              --jq '.[].id') || return 1
+            for did in $dids; do
+              gh api "repos/$REPO/deployments/$did/statuses" -X POST -f state=inactive --silent || return 1
+            done
+            comment_id=$(gh api "repos/$REPO/issues/${pr}/comments" --paginate \
+              --jq '.[] | select((.user.login | startswith("github-actions")) and (.body | contains("<!-- preview-deploy -->"))) | .id' |
+              tail -n 1) || return 1
+            if [[ -n "$comment_id" ]]; then
+              gh api "repos/$REPO/issues/comments/$comment_id" -X PATCH \
+                -f body="<!-- preview-deploy -->
           ## Preview Deploy
 
-          Preview deployment has been cleaned up." --silent
+          Preview deployment has been cleaned up." --silent || return 1
+            fi
+
+            # Re-check right before deleting: the PR must still be closed.
+            state=$(gh api "repos/$REPO/pulls/$pr" --jq '.state') || return 1
+            [[ "$state" == closed ]] || {
+              echo "::warning::PR #$pr was reopened during cleanup; not deleting"
+              return 2
+            }
+            ids=$(awk -F'\t' -v b="pr-$pr" '$2 == b { print $1 }' <<< "$DEPLOYMENTS")
+            echo "PR #$pr is closed: deleting $(wc -w <<< "$ids") deployment(s)"
+            for id in $ids; do
+              [[ "$id" =~ ^[0-9a-f-]+$ ]] || { echo "::error::Unexpected deployment ID"; return 1; }
+              # force=true also deletes the deployment behind the pr-<N> alias.
+              cf DELETE "$API/$id?force=true" > /dev/null || return 1
+            done
+          }
+
+          DEPLOYMENTS=$(list_preview_deployments)
+          PRS=$(awk -F'\t' '$2 ~ /^pr-[1-9][0-9]*$/ { sub(/^pr-/, "", $2); print $2 }' <<< "$DEPLOYMENTS" | sort -un)
+          CLEANED=()
+          FAILED=0
+          for PR in $PRS; do
+            # Only closed PRs (re-checked again right before deleting).
+            if ! STATE=$(gh api "repos/$REPO/pulls/$PR" --jq '.state' 2>&1); then
+              if grep -q 'HTTP 404' <<< "$STATE"; then
+                echo "::warning::pr-$PR has deployments but PR #$PR does not exist; leaving them"
+              else
+                echo "::error::Could not read PR #$PR"
+                echo "$STATE" >&2
+                FAILED=1
+              fi
+              continue
+            fi
+            [[ "$STATE" == closed ]] || continue
+            if cleanup_pr "$PR"; then
+              CLEANED+=("$PR")
+            elif (( $? != 2 )); then
+              echo "::error::Cleanup of PR #$PR failed; the next sweep will retry it"
+              FAILED=1
+            fi
+          done
+
+          if (( ${#CLEANED[@]} > 0 )); then
+            # Verify the deletions.
+            REMAINING=$(list_preview_deployments)
+            for PR in "${CLEANED[@]}"; do
+              if awk -F'\t' -v b="pr-$PR" '$2 == b { found = 1 } END { exit !found }' <<< "$REMAINING"; then
+                echo "::error::Deployments for pr-$PR still exist after deletion"
+                FAILED=1
+              else
+                echo "Cleaned up preview for PR #$PR"
+              fi
+            done
+          else
+            echo "No closed PR previews to clean up"
           fi
+          exit "$FAILED"
