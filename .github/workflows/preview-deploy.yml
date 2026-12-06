@@ -1,81 +1,249 @@
+# Privileged half of the PR preview pipeline.
+#
+# Triggered by `workflow_run` after `Preview Build` completes, so it always
+# runs the copy of this file on the default branch, with secrets, and never
+# checks out or executes PR code. The build run's artifacts (and the build
+# workflow file itself, for fork PRs) are attacker-controlled, so:
+#   - the PR number from the metadata artifact is only a hint: it must be a
+#     plain number AND match the open PR GitHub reports for the run's
+#     head repository / branch / SHA;
+#   - the built site is only uploaded to Cloudflare Pages, never run here.
+# Fork PRs additionally need a maintainer's `ok-to-test` label for the exact
+# head SHA being deployed (see the resolve step).
 name: Preview Deploy
 
 on:
-  pull_request_target:
-    types: [opened, synchronize, reopened, labeled]
-    branches: [main]
+  workflow_run:
+    workflows: [Preview Build]
+    types: [completed]
 
-concurrency:
-  group: preview-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
+permissions: {}
 
 jobs:
-  remove-label-on-update:
-    name: Remove ok-to-test on update
-    if: |
-      github.event.action == 'synchronize' &&
-      github.event.pull_request.head.repo.full_name != github.repository
+  resolve:
+    name: Resolve PR
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     permissions:
+      actions: read
+      issues: read
       pull-requests: write
+    outputs:
+      deploy: ${{ steps.resolve.outputs.deploy }}
+      pr: ${{ steps.resolve.outputs.pr }}
+      sha: ${{ steps.resolve.outputs.sha }}
+      is_fork: ${{ steps.resolve.outputs.is_fork }}
     steps:
-      - name: Remove ok-to-test label
+      - name: Download metadata (untrusted)
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: preview-meta
+          path: ${{ runner.temp }}/preview-meta
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+
+      - name: Validate metadata and resolve PR
+        id: resolve
         env:
           GH_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
           REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_CREATED_AT: ${{ github.event.workflow_run.created_at }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          HEAD_REPO: ${{ github.event.workflow_run.head_repository.full_name }}
+          HEAD_OWNER: ${{ github.event.workflow_run.head_repository.owner.login }}
+          TRIGGERING_ACTOR: ${{ github.event.workflow_run.triggering_actor.login }}
+          META_DIR: ${{ runner.temp }}/preview-meta
+          # A fork build must have been triggered by the ok-to-test label
+          # event itself: its run must be created within this many seconds.
+          LABEL_WINDOW_SECONDS: '600'
         run: |
-          gh pr edit "$PR_NUMBER" --remove-label "ok-to-test" --repo "$REPO" 2>/dev/null || true
+          set -euo pipefail
+          echo "deploy=false" >> "$GITHUB_OUTPUT"
 
-  deploy-preview:
+          # --- 1. Untrusted metadata: validate shape before using it. ---
+          # Never echo raw artifact content (it could inject workflow commands).
+          PR=$(head -c 32 "$META_DIR/pr-number" | tr -d '\r\n')
+          META_SHA=$(head -c 64 "$META_DIR/head-sha" | tr -d '\r\n')
+          if [[ ! "$PR" =~ ^[1-9][0-9]{0,9}$ ]]; then
+            echo "::error::Metadata PR number is not a plain number"
+            exit 1
+          fi
+          if [[ ! "$HEAD_SHA" =~ ^[0-9a-f]{40}$ || "$META_SHA" != "$HEAD_SHA" ]]; then
+            echo "::error::Metadata head SHA does not match the workflow run"
+            exit 1
+          fi
+
+          # --- 2. Resolve the PR from trusted workflow_run fields. ---
+          OPEN_MATCHES=$(gh api -X GET "repos/$REPO/pulls" \
+            -f state=open -f base=main -f head="$HEAD_OWNER:$HEAD_BRANCH" -f per_page=100 |
+            jq -r --arg sha "$HEAD_SHA" --arg repo "$HEAD_REPO" \
+              '[.[] | select(.head.sha == $sha and .head.repo.full_name == $repo) | .number] | .[]')
+          if ! PR_JSON=$(gh api "repos/$REPO/pulls/$PR" 2>/dev/null); then
+            echo "::notice::Metadata names a PR that does not exist; skipping deploy"
+            exit 0
+          fi
+          IS_FORK=$(jq -r --arg repo "$REPO" '.head.repo.full_name != $repo' <<< "$PR_JSON")
+          LABELED=$(jq -r 'any(.labels[]?; .name == "ok-to-test")' <<< "$PR_JSON")
+          SAME_PR=$(jq -r --arg repo "$HEAD_REPO" --arg ref "$HEAD_BRANCH" \
+            '.head.repo.full_name == $repo and .head.ref == $ref' <<< "$PR_JSON")
+
+          # Latest ok-to-test label event (trusted: from the API, not the artifact).
+          LABEL_ACTOR=""
+          LABEL_DELTA=""
+          if [[ "$IS_FORK" == true && "$LABELED" == true ]]; then
+            LABEL_EVENT=$(gh api --paginate "repos/$REPO/issues/$PR/events?per_page=100" |
+              jq -s -c '[.[][] | select(.event == "labeled" and .label.name == "ok-to-test")] | last // {}')
+            LABEL_ACTOR=$(jq -r '.actor.login // ""' <<< "$LABEL_EVENT")
+            LABEL_AT=$(jq -r '.created_at // ""' <<< "$LABEL_EVENT")
+            if [[ -n "$LABEL_AT" ]]; then
+              # Seconds from the label event to the creation of this build run.
+              LABEL_DELTA=$(( $(date -d "$RUN_CREATED_AT" +%s) - $(date -d "$LABEL_AT" +%s) ))
+            fi
+          fi
+
+          # Drop the approval, but only from a run created after it was given:
+          # an older run finishing late must not revoke a fresh approval.
+          remove_label() {
+            if [[ -n "$LABEL_DELTA" ]] && (( LABEL_DELTA >= 0 )); then
+              echo "Removing ok-to-test from fork PR #$PR: $1"
+              gh api -X DELETE "repos/$REPO/issues/$PR/labels/ok-to-test" --silent || true
+            fi
+          }
+
+          if [[ "$OPEN_MATCHES" != "$PR" ]]; then
+            # Stale build (head moved), closed PR, or metadata naming a different PR.
+            echo "::notice::Run $RUN_ID is not the current head of an open PR; skipping deploy"
+            if [[ "$SAME_PR" == true && "$IS_FORK" == true && "$LABELED" == true ]]; then
+              remove_label "approval was for an older commit"
+            fi
+            exit 0
+          fi
+
+          # --- 3. Fork gate. ---
+          if [[ "$IS_FORK" == true ]]; then
+            if [[ ! "$TRIGGERING_ACTOR" =~ ^[A-Za-z0-9-]+$ ]]; then
+              echo "::notice::Fork PR #$PR: run not triggered by a user; skipping"
+              exit 0
+            fi
+            PERM=$(gh api "repos/$REPO/collaborators/$TRIGGERING_ACTOR/permission" \
+              --jq '.permission' 2>/dev/null || echo none)
+            if [[ "$PERM" != admin && "$PERM" != write ]]; then
+              # Fork author pushed / reopened: any earlier approval is void.
+              echo "::notice::Fork PR #$PR: run triggered by a non-maintainer; skipping"
+              if [[ "$LABELED" == true ]]; then
+                remove_label "new commits need a fresh review"
+              fi
+              exit 0
+            fi
+            if [[ "$LABELED" != true ]]; then
+              echo "::notice::Fork PR #$PR: no ok-to-test label; skipping"
+              exit 0
+            fi
+            # The run must be the one created by this maintainer's latest
+            # ok-to-test label event, so its head SHA is the SHA they approved.
+            if [[ -z "$LABEL_DELTA" || "$LABEL_ACTOR" != "$TRIGGERING_ACTOR" ]]; then
+              echo "::notice::Fork PR #$PR: run was not triggered by the ok-to-test label; skipping"
+              exit 0
+            fi
+            if (( LABEL_DELTA < -60 || LABEL_DELTA > LABEL_WINDOW_SECONDS )); then
+              echo "::notice::Fork PR #$PR: run was not triggered by the ok-to-test label; skipping"
+              exit 0
+            fi
+          fi
+
+          # --- 4. The build must actually have produced a site. ---
+          HAS_SITE=$(gh api "repos/$REPO/actions/runs/$RUN_ID/artifacts?per_page=100" \
+            --jq '[.artifacts[] | select(.name == "preview-site" and (.expired | not))] | length')
+          if [[ "$HAS_SITE" != 1 ]]; then
+            echo "::notice::Run $RUN_ID has no preview-site artifact (build skipped); nothing to deploy"
+            exit 0
+          fi
+
+          {
+            echo "deploy=true"
+            echo "pr=$PR"
+            echo "sha=$HEAD_SHA"
+            echo "is_fork=$IS_FORK"
+          } >> "$GITHUB_OUTPUT"
+
+  deploy:
     name: Deploy Preview
-    if: |
-      (github.event.action != 'labeled' && github.event.pull_request.head.repo.full_name == github.repository) ||
-      (github.event.action == 'labeled' && github.event.label.name == 'ok-to-test' && github.event.pull_request.head.repo.full_name != github.repository)
+    needs: resolve
+    if: needs.resolve.outputs.deploy == 'true'
     runs-on: ubuntu-latest
     permissions:
+      actions: read
       contents: read
-      pull-requests: write
       deployments: write
+      pull-requests: write
+    concurrency:
+      group: preview-${{ needs.resolve.outputs.pr }}
+      cancel-in-progress: false
     environment:
-      name: preview-pr-${{ github.event.pull_request.number }}
-      url: https://pr-${{ github.event.pull_request.number }}.resonote-preview.pages.dev
+      name: preview-pr-${{ needs.resolve.outputs.pr }}
+      url: https://pr-${{ needs.resolve.outputs.pr }}.resonote-preview.pages.dev
     steps:
-      - name: Checkout PR head
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-        with:
-          ref: ${{ github.event.pull_request.head.sha }}
-
-      - uses: pnpm/action-setup@91ab88e2619ed1f46221f0ba42d1492c02baf788 # v6.0.6
-        with:
-          version: 10.33.2
-
-      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
-        with:
-          node-version: 24
-          cache: pnpm
-
-      - run: pnpm install --frozen-lockfile
-
-      - name: Build
-        run: pnpm build
+      - name: Check deploy credentials
+        id: creds
         env:
-          VITE_PR_NUMBER: ${{ github.event.pull_request.number }}
+          HAS_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN != '' }}
+        run: |
+          # e.g. Dependabot-triggered runs do not receive repository secrets.
+          if [[ "$HAS_TOKEN" != true ]]; then
+            echo "::notice::CLOUDFLARE_API_TOKEN is not available to this run; skipping deploy"
+          fi
+          echo "ok=$HAS_TOKEN" >> "$GITHUB_OUTPUT"
+
+      - name: Download site (untrusted, never executed)
+        if: steps.creds.outputs.ok == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: preview-site
+          path: ${{ runner.temp }}/preview-site
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+
+      - name: Check artifact and prepare wrangler config
+        if: steps.creds.outputs.ok == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SITE_DIR: ${{ runner.temp }}/preview-site
+          DEFAULT_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          if [[ -n "$(find "$SITE_DIR" -type l -print -quit)" ]]; then
+            echo "::error::Artifact contains symlinks; refusing to deploy"
+            exit 1
+          fi
+          # wrangler.toml (compatibility date/flags) comes from the default
+          # branch, not from the PR. No git checkout: the directory holds
+          # nothing but this file.
+          mkdir preview-deploy-root
+          gh api "repos/$REPO/contents/wrangler.toml?ref=$DEFAULT_SHA" \
+            -H 'Accept: application/vnd.github.raw' > preview-deploy-root/wrangler.toml
 
       - name: Deploy to Cloudflare Pages
-        uses: cloudflare/wrangler-action@v3
+        if: steps.creds.outputs.ok == 'true'
+        uses: cloudflare/wrangler-action@953926a2e2182532811c01a25e53647d93bf07c0 # v4.1.3
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          command: pages deploy .svelte-kit/cloudflare --project-name=resonote-preview --branch=pr-${{ github.event.pull_request.number }}
+          workingDirectory: preview-deploy-root
+          command: pages deploy ${{ runner.temp }}/preview-site --project-name=resonote-preview --branch=pr-${{ needs.resolve.outputs.pr }} --commit-hash=${{ needs.resolve.outputs.sha }} --commit-dirty=true
           wranglerVersion: '4'
 
       - name: Comment preview URL
+        if: steps.creds.outputs.ok == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_NUMBER: ${{ needs.resolve.outputs.pr }}
           REPO: ${{ github.repository }}
-          COMMIT_SHA: ${{ github.event.pull_request.head.sha }}
+          COMMIT_SHA: ${{ needs.resolve.outputs.sha }}
         run: |
           PREVIEW_URL="https://pr-${PR_NUMBER}.resonote-preview.pages.dev"
           SHORT_SHA="${COMMIT_SHA::7}"
@@ -90,11 +258,22 @@ jobs:
           | **Updated** | ${TIMESTAMP} |"
 
           # Update existing comment or create new one
-          COMMENT_ID=$(gh api "repos/$REPO/issues/${PR_NUMBER}/comments?per_page=100" \
-            --jq '[.[] | select((.user.login | startswith("github-actions")) and (.body | contains("<!-- preview-deploy -->"))) | .id] | last // ""')
+          COMMENT_ID=$(gh api "repos/$REPO/issues/${PR_NUMBER}/comments" --paginate \
+            --jq '.[] | select((.user.login | startswith("github-actions")) and (.body | contains("<!-- preview-deploy -->"))) | .id' |
+            tail -n 1)
 
           if [[ -n "$COMMENT_ID" ]]; then
             gh api "repos/$REPO/issues/comments/$COMMENT_ID" -X PATCH -f body="$BODY" --silent
           else
-            gh pr comment "$PR_NUMBER" --body "$BODY" --repo "$REPO"
+            gh api "repos/$REPO/issues/${PR_NUMBER}/comments" -f body="$BODY" --silent
           fi
+
+      - name: Consume ok-to-test approval (fork PRs)
+        if: steps.creds.outputs.ok == 'true' && needs.resolve.outputs.is_fork == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ needs.resolve.outputs.pr }}
+          REPO: ${{ github.repository }}
+        run: |
+          # Each approval covers one head SHA. Re-apply the label to deploy again.
+          gh api -X DELETE "repos/$REPO/issues/${PR_NUMBER}/labels/ok-to-test" --silent || true

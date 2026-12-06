@@ -1,0 +1,89 @@
+# Unprivileged half of the PR preview pipeline.
+#
+# Runs on `pull_request`, so for fork PRs it gets a read-only token and no
+# secrets. It only builds the site and uploads it as an artifact; the
+# privileged `Preview Deploy` / `Preview Cleanup` workflows (workflow_run)
+# pick it up. Everything this workflow produces (including the workflow file
+# itself, which a fork PR can edit) is treated as untrusted downstream.
+name: Preview Build
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, closed]
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  # Real builds for a PR cancel each other. Events that never build
+  # (closed, unrelated labels) get their own group so they cannot cancel one.
+  group: >-
+    preview-build-${{ github.event.pull_request.number }}-${{
+      (github.event.action == 'closed' ||
+       (github.event.action == 'labeled' && github.event.label.name != 'ok-to-test'))
+      && github.run_id || 'build'
+    }}
+  cancel-in-progress: true
+
+jobs:
+  metadata:
+    name: Record PR metadata
+    runs-on: ubuntu-latest
+    steps:
+      - name: Write metadata
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          mkdir -p preview-meta
+          printf '%s\n' "$PR_NUMBER" > preview-meta/pr-number
+          printf '%s\n' "$HEAD_SHA" > preview-meta/head-sha
+
+      - name: Upload metadata
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: preview-meta
+          path: preview-meta/
+          retention-days: 3
+
+  build:
+    name: Build Preview
+    # Same-repo PRs: build on every push. Fork PRs: build only when a
+    # maintainer applies `ok-to-test` (the deploy workflow re-checks this).
+    if: >-
+      github.event.action != 'closed' &&
+      ((github.event.pull_request.head.repo.full_name == github.repository &&
+        github.event.action != 'labeled') ||
+       (github.event.action == 'labeled' && github.event.label.name == 'ok-to-test'))
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout PR head
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@91ab88e2619ed1f46221f0ba42d1492c02baf788 # v6.0.6
+        with:
+          version: 10.33.2
+
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Build
+        run: pnpm build
+        env:
+          VITE_PR_NUMBER: ${{ github.event.pull_request.number }}
+
+      - name: Upload site
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: preview-site
+          path: .svelte-kit/cloudflare/
+          if-no-files-found: error
+          retention-days: 3
