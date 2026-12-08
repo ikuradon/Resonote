@@ -133,6 +133,15 @@ export type { RelayCapabilityPacket, RelayCapabilitySnapshot } from '@auftakt/ru
 type RuntimeFilter = Record<string, unknown>;
 
 const ORDINARY_READ_NEGENTROPY_PROBE_TIMEOUT_MS = 250;
+/**
+ * Ordinary reads must stay close to a plain REQ: bound the whole session, not
+ * just each round, and keep the round count small. Larger reconciliations are
+ * left to repair.
+ */
+const ORDINARY_READ_NEGENTROPY_DEADLINE_MS = 1_000;
+const ORDINARY_READ_NEGENTROPY_MAX_ROUNDS = 8;
+/** Transient negentropy failures pause attempts on that relay briefly instead of forever. */
+const ORDINARY_READ_NEGENTROPY_FAILURE_BACKOFF_MS = 30_000;
 const NIP77_NEGENTROPY_SYNC_NIP = 77;
 
 export interface RelayReadOverlayOptions {
@@ -238,7 +247,10 @@ interface LatestReadState<TEvent extends StoredEvent = StoredEvent> {
 const NULL_CACHE_TTL_MS = 30_000;
 
 const cachedFetchStates = new WeakMap<CoordinatorReadRuntime, CachedFetchState>();
-const unsupportedOrdinaryReadNegentropyRelays = new WeakMap<object, Set<string>>();
+const unsupportedOrdinaryReadNegentropyRelays = new WeakMap<
+  object,
+  OrdinaryReadNegentropyRelayState
+>();
 
 const capabilitySubscribedSessions = new WeakSet<object>();
 function createMaterializedSubscriptionRuntime(
@@ -366,20 +378,56 @@ function getCachedFetchState(runtime: CoordinatorReadRuntime): CachedFetchState 
   return state;
 }
 
-function getUnsupportedOrdinaryReadNegentropyRelayCache(runtime: object): Set<string> {
+interface OrdinaryReadNegentropyRelayState {
+  readonly unsupported: Set<string>;
+  readonly backoffUntil: Map<string, number>;
+}
+
+function getOrdinaryReadNegentropyRelayState(runtime: object): OrdinaryReadNegentropyRelayState {
   const existing = unsupportedOrdinaryReadNegentropyRelays.get(runtime);
   if (existing) return existing;
-  const relays = new Set<string>();
-  unsupportedOrdinaryReadNegentropyRelays.set(runtime, relays);
-  return relays;
+  const state: OrdinaryReadNegentropyRelayState = {
+    unsupported: new Set<string>(),
+    backoffUntil: new Map<string, number>()
+  };
+  unsupportedOrdinaryReadNegentropyRelays.set(runtime, state);
+  return state;
 }
 
 function cacheUnsupportedOrdinaryReadNegentropyRelay(runtime: object, relayUrl: string): void {
-  getUnsupportedOrdinaryReadNegentropyRelayCache(runtime).add(relayUrl);
+  getOrdinaryReadNegentropyRelayState(runtime).unsupported.add(relayUrl);
+}
+
+/** Failures caused by local limits say nothing about the relay. */
+function isLocalNegentropyFailure(reason: string | undefined): boolean {
+  return typeof reason === 'string' && reason.includes('need id limit exceeded');
+}
+
+function recordOrdinaryReadNegentropyResult(
+  runtime: object,
+  relayUrl: string,
+  result: NegentropyTransportResult
+): void {
+  if (result.capability === 'supported') return;
+  if (result.capability === 'unsupported') {
+    cacheUnsupportedOrdinaryReadNegentropyRelay(runtime, relayUrl);
+    return;
+  }
+  if (isLocalNegentropyFailure(result.reason)) return;
+  getOrdinaryReadNegentropyRelayState(runtime).backoffUntil.set(
+    relayUrl,
+    Date.now() + ORDINARY_READ_NEGENTROPY_FAILURE_BACKOFF_MS
+  );
 }
 
 function isOrdinaryReadNegentropyRelayUnsupported(runtime: object, relayUrl: string): boolean {
-  return getUnsupportedOrdinaryReadNegentropyRelayCache(runtime).has(relayUrl);
+  const state = getOrdinaryReadNegentropyRelayState(runtime);
+  if (state.unsupported.has(relayUrl)) return true;
+  const backoffUntil = state.backoffUntil.get(relayUrl);
+  if (backoffUntil === undefined) return false;
+  if (backoffUntil > Date.now()) return true;
+  state.backoffUntil.delete(relayUrl);
+  return false;
 }
 
 function isFreshRelayCapabilityRecord(record: RelayCapabilityRecord): boolean {
@@ -450,18 +498,19 @@ async function requestOrdinaryReadNegentropySync(
       filter: input.filter,
       initialMessageHex: input.initialMessageHex,
       onMessage: input.onMessage,
-      timeoutMs: ORDINARY_READ_NEGENTROPY_PROBE_TIMEOUT_MS
+      timeoutMs: ORDINARY_READ_NEGENTROPY_PROBE_TIMEOUT_MS,
+      deadlineMs: ORDINARY_READ_NEGENTROPY_DEADLINE_MS,
+      maxRounds: ORDINARY_READ_NEGENTROPY_MAX_ROUNDS
     });
-    if (result.capability !== 'supported') {
-      cacheUnsupportedOrdinaryReadNegentropyRelay(runtime, input.relayUrl);
-    }
+    recordOrdinaryReadNegentropyResult(runtime, input.relayUrl, result);
     return result;
   } catch (error) {
-    cacheUnsupportedOrdinaryReadNegentropyRelay(runtime, input.relayUrl);
-    return {
+    const failure: NegentropyTransportResult = {
       capability: 'failed',
       reason: error instanceof Error ? error.message : 'negentropy-error'
     };
+    recordOrdinaryReadNegentropyResult(runtime, input.relayUrl, failure);
+    return failure;
   }
 }
 
@@ -1522,6 +1571,8 @@ interface NegentropySessionRuntime {
     initialMessageHex: string;
     timeoutMs?: number;
     onMessage?: (messageHex: string) => string | null;
+    maxRounds?: number;
+    deadlineMs?: number;
   }): Promise<NegentropyTransportResult>;
   use(
     req: {

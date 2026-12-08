@@ -239,7 +239,9 @@ describe('@auftakt/resonote public read cutover', () => {
         filter: { kinds: [0], authors: [relayEvent.pubkey], limit: 1 },
         initialMessageHex: EMPTY_NEGENTROPY_ID_LIST_MESSAGE,
         onMessage: expect.any(Function),
-        timeoutMs: 250
+        timeoutMs: 250,
+        deadlineMs: 1_000,
+        maxRounds: 8
       }
     ]);
     expect(createdRequests[0]?.emitted).toEqual([{ ids: [relayEvent.id] }]);
@@ -275,6 +277,52 @@ describe('@auftakt/resonote public read cutover', () => {
     expect(createdRequests[0]?.emitted).toEqual([
       { kinds: [0], authors: [relayEvent.pubkey], limit: 1 }
     ]);
+  });
+
+  it.each([
+    {
+      name: 'caches unsupported relays for the runtime lifetime',
+      result: { capability: 'unsupported' as const, reason: 'unsupported: disabled' },
+      attemptsNow: 1,
+      attemptsLater: 1
+    },
+    {
+      name: 'backs off briefly after a transient failure',
+      result: { capability: 'failed' as const, reason: 'timeout' },
+      attemptsNow: 1,
+      attemptsLater: 2
+    },
+    {
+      name: 'does not penalise the relay for local need-id limits',
+      result: {
+        capability: 'failed' as const,
+        reason: 'reconcile-error: negentropy need id limit exceeded'
+      },
+      attemptsNow: 2,
+      attemptsLater: 3
+    }
+  ])('$name', async ({ result, attemptsNow, attemptsLater }) => {
+    const relayEvent = finalizeEvent(
+      { kind: 0, content: 'cache policy', tags: [], created_at: 127 },
+      RELAY_SECRET_KEY
+    );
+    const { coordinator, negentropyRequests } = createCoordinatorFixture({
+      relayEvents: [relayEvent],
+      negentropyResult: result
+    });
+    const realNow = Date.now();
+    const now = vi.spyOn(Date, 'now').mockReturnValue(realNow);
+    try {
+      await coordinator.fetchLatestEvent(relayEvent.pubkey, 0);
+      await coordinator.fetchLatestEvent(relayEvent.pubkey, 0);
+      expect(negentropyRequests).toHaveLength(attemptsNow);
+
+      now.mockReturnValue(realNow + 31_000);
+      await coordinator.fetchLatestEvent(relayEvent.pubkey, 0);
+      expect(negentropyRequests).toHaveLength(attemptsLater);
+    } finally {
+      now.mockRestore();
+    }
   });
 
   it('uses a short ordinary negentropy probe timeout before latest REQ fallback', async () => {
@@ -376,7 +424,9 @@ describe('@auftakt/resonote public read cutover', () => {
         filter: { kinds: [1], limit: 20 },
         initialMessageHex: EMPTY_NEGENTROPY_ID_LIST_MESSAGE,
         onMessage: expect.any(Function),
-        timeoutMs: 250
+        timeoutMs: 250,
+        deadlineMs: 1_000,
+        maxRounds: 8
       }
     ]);
     expect(createdRequests[0]?.emitted).toEqual([{ ids: [relayEvent.id] }]);
