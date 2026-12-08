@@ -224,15 +224,33 @@ describe('@auftakt/runtime negentropy repair against a simulated relay', () => {
     expect(result.repairedIds).toHaveLength(60);
   });
 
-  it('retries a blocked window as narrower windows before succeeding', async () => {
+  /** Refs spread one per day over the last `days` days, newest first. */
+  function recentRefs(days: number): NegentropyEventRef[] {
+    const now = Math.floor(Date.now() / 1000);
+    return Array.from({ length: days }, (_, index) => ({
+      id: createHash('sha256').update(`recent-${index}`).digest('hex'),
+      pubkey: PUBKEY,
+      created_at: now - index * 86_400 - 60,
+      kind: 1,
+      tags: []
+    }));
+  }
+
+  /** A relay that blocks any window matching more than `max` of its records. */
+  function blockOverCount(relayRefs: NegentropyEventRef[], max: number) {
+    return (request: SyncRequest): NegentropyTransportResult | null =>
+      filterNegentropyEventRefs(relayRefs, [request.filter]).length > max
+        ? { capability: 'failed', reason: 'blocked: too many records' }
+        : null;
+  }
+
+  it('narrows a blocked first sync without since until every window fits', async () => {
+    const relayRefs = recentRefs(400);
     const fixture = createFixture({
       localRefs: [],
-      relayRefs: MISSING_EVENTS,
-      relayEvents: MISSING_EVENTS,
-      intercept: (request) =>
-        typeof request.filter.until !== 'number' && typeof request.filter.since !== 'number'
-          ? { capability: 'failed', reason: 'blocked: too many records' }
-          : null
+      relayRefs,
+      relayEvents: [],
+      intercept: blockOverCount(relayRefs, 200)
     });
 
     const result = await repairEventsFromRelay(fixture.runtime, {
@@ -241,13 +259,75 @@ describe('@auftakt/runtime negentropy repair against a simulated relay', () => {
     });
 
     expect(result.strategy).toBe('negentropy');
-    expect(result.negentropy).toMatchObject({ sessions: 3, needCount: 60 });
+    expect(result.negentropy?.needCount).toBe(400);
+    expect(result.negentropy?.sessions).toBeLessThanOrEqual(13);
+    // The first narrowed window keeps the open lower bound: nothing is lost.
     const [, lower, upper] = fixture.syncRequests.map((request) => request.filter);
-    expect(lower).toMatchObject({ since: 0 });
+    expect(lower?.since).toBeUndefined();
     expect(typeof lower?.until).toBe('number');
     expect(upper).toMatchObject({ since: (lower?.until as number) + 1 });
     expect(upper?.until).toBeUndefined();
-    expect(result.repairedIds).toHaveLength(60);
+  });
+
+  it('splits at the median of local items when there are enough of them', async () => {
+    const relayRefs = recentRefs(400);
+    const fixture = createFixture({
+      localRefs: relayRefs.slice(0, 300),
+      relayRefs,
+      relayEvents: [],
+      intercept: blockOverCount(relayRefs, 260)
+    });
+
+    const result = await repairEventsFromRelay(fixture.runtime, {
+      relayUrl: RELAY_URL,
+      filters: [{ kinds: [1] }]
+    });
+
+    expect(result.strategy).toBe('negentropy');
+    expect(result.negentropy).toMatchObject({ sessions: 3, needCount: 100 });
+    const sorted = relayRefs
+      .slice(0, 300)
+      .map((ref) => ref.created_at)
+      .sort((left, right) => left - right);
+    expect(fixture.syncRequests[1]?.filter.until).toBe(sorted[150]);
+  });
+
+  it('does not split windows of filters with a limit', async () => {
+    const fixture = createFixture({
+      localRefs: [],
+      relayRefs: MISSING_EVENTS,
+      relayEvents: MISSING_EVENTS,
+      fallbackEvents: [],
+      intercept: () => ({ capability: 'failed', reason: 'blocked: too many records' })
+    });
+
+    const result = await repairEventsFromRelay(fixture.runtime, {
+      relayUrl: RELAY_URL,
+      filters: [{ kinds: [1], limit: 10 }]
+    });
+
+    expect(result).toMatchObject({ strategy: 'fallback', reason: 'blocked: too many records' });
+    expect(fixture.syncRequests).toHaveLength(1);
+  });
+
+  it('stops narrowing at the retry session budget', async () => {
+    const relayRefs = recentRefs(400);
+    const fixture = createFixture({
+      localRefs: [],
+      relayRefs,
+      relayEvents: [],
+      fallbackEvents: [],
+      intercept: blockOverCount(relayRefs, 1)
+    });
+
+    const result = await repairEventsFromRelay(fixture.runtime, {
+      relayUrl: RELAY_URL,
+      filters: [{ kinds: [1] }],
+      maxBlockedRetrySessions: 4
+    });
+
+    expect(result).toMatchObject({ strategy: 'fallback', capability: 'failed' });
+    expect(fixture.syncRequests.length).toBeLessThanOrEqual(5);
   });
 
   it('falls back to REQ after the narrowing bound without caching the relay as unsupported', async () => {

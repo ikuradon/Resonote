@@ -32,6 +32,8 @@ export interface RelayRepairOptions {
   readonly maxRounds?: number;
   /** How many times a `blocked:` window may be halved before falling back to REQ. */
   readonly maxBlockedSplitDepth?: number;
+  /** Total extra sessions narrowed retries may open in one repair. */
+  readonly maxBlockedRetrySessions?: number;
   /** Cap on distinct need ids per repair; beyond it REQ replay is cheaper and bounded. */
   readonly maxNeedIds?: number;
 }
@@ -139,7 +141,12 @@ function isNegentropyRelayUnsupported(runtime: object, relayUrl: string): boolea
  * filter, well below relay frame caps and per-filter id limits.
  */
 const NEGENTROPY_FETCH_CHUNK_SIZE = 50;
-const DEFAULT_MAX_BLOCKED_SPLIT_DEPTH = 2;
+/**
+ * Halving from the Nostr epoch reaches ~month-sized windows at depth 6; the
+ * session budget below keeps dense windows from fanning out to 2^depth.
+ */
+const DEFAULT_MAX_BLOCKED_SPLIT_DEPTH = 6;
+const DEFAULT_MAX_BLOCKED_RETRY_SESSIONS = 12;
 const DEFAULT_MAX_NEED_IDS = 10_000;
 
 function chunkIds(ids: readonly string[], size = NEGENTROPY_FETCH_CHUNK_SIZE): RuntimeFilter[] {
@@ -467,6 +474,7 @@ interface NegentropyWindowSuccess {
 interface NegentropyRepairAccumulator {
   readonly needIds: Set<string>;
   sessions: number;
+  blockedRetrySessions: number;
   rounds: number;
   haveCount: number;
 }
@@ -475,18 +483,40 @@ function isBlockedNegentropyReason(reason: string | undefined): boolean {
   return typeof reason === 'string' && reason.trim().toLowerCase().startsWith('blocked:');
 }
 
+/** No Nostr event predates the protocol (Nov 2020); use it as the effective floor. */
+const NOSTR_EPOCH_SECONDS = 1_604_188_800;
+/** Local items needed before their median is trusted as a split point. */
+const MIN_LOCAL_ITEMS_FOR_MEDIAN_SPLIT = 16;
+
 /**
- * Halve a filter's time window for a narrowed retry. The upper half keeps the
- * original (possibly open) `until` so events newer than "now" are not lost.
+ * Split a blocked filter's time window in two for a narrowed retry.
+ * The split point is the median created_at of local items in the window when
+ * there are enough of them (the relay's distribution is usually similar),
+ * otherwise the midpoint of [max(since, Nostr epoch), until ?? now]. The lower
+ * half keeps the original `since` (possibly absent) and the upper half keeps
+ * the original `until` (possibly open), so no event falls outside both.
  */
-function splitFilterWindow(filter: RuntimeFilter): [RuntimeFilter, RuntimeFilter] | null {
+function splitFilterWindow(
+  filter: RuntimeFilter,
+  localRefs: readonly NegentropyEventRef[]
+): [RuntimeFilter, RuntimeFilter] | null {
   if (typeof filter.limit === 'number') return null;
-  const since = typeof filter.since === 'number' ? filter.since : 0;
-  const until = typeof filter.until === 'number' ? filter.until : Math.floor(Date.now() / 1000);
-  if (until <= since) return null;
-  const middle = Math.floor((since + until) / 2);
+  const lower = Math.max(
+    typeof filter.since === 'number' ? filter.since : NOSTR_EPOCH_SECONDS,
+    NOSTR_EPOCH_SECONDS
+  );
+  const upper = typeof filter.until === 'number' ? filter.until : Math.floor(Date.now() / 1000);
+  if (upper <= lower) return null;
+
+  let middle = Math.floor((lower + upper) / 2);
+  const localTimes = filterNegentropyEventRefs(localRefs, [filter]).map((ref) => ref.created_at);
+  if (localTimes.length >= MIN_LOCAL_ITEMS_FOR_MEDIAN_SPLIT) {
+    const median = localTimes[Math.floor(localTimes.length / 2)] ?? middle;
+    if (median > lower && median < upper) middle = median;
+  }
+
   return [
-    { ...filter, since, until: middle },
+    { ...filter, until: middle },
     { ...filter, since: middle + 1 }
   ];
 }
@@ -552,9 +582,17 @@ async function reconcileNegentropyWindow(
 
   if (transportResult.capability !== 'supported') {
     const reason = transportResult.reason ?? transportResult.capability;
-    const narrowed = isBlockedNegentropyReason(reason) ? splitFilterWindow(filter) : null;
+    const narrowed = isBlockedNegentropyReason(reason)
+      ? splitFilterWindow(filter, localRefs)
+      : null;
     const maxDepth = options.maxBlockedSplitDepth ?? DEFAULT_MAX_BLOCKED_SPLIT_DEPTH;
-    if (narrowed && depth < maxDepth) {
+    const maxRetrySessions = options.maxBlockedRetrySessions ?? DEFAULT_MAX_BLOCKED_RETRY_SESSIONS;
+    if (
+      narrowed &&
+      depth < maxDepth &&
+      accumulator.blockedRetrySessions + narrowed.length <= maxRetrySessions
+    ) {
+      accumulator.blockedRetrySessions += narrowed.length;
       for (const half of narrowed) {
         const outcome = await reconcileNegentropyWindow(
           session,
@@ -627,6 +665,7 @@ export async function repairEventsFromRelay(
   const accumulator: NegentropyRepairAccumulator = {
     needIds: new Set<string>(),
     sessions: 0,
+    blockedRetrySessions: 0,
     rounds: 0,
     haveCount: 0
   };
