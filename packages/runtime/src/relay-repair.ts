@@ -323,6 +323,50 @@ async function fetchRelayCandidatesWithCompletion(
   });
 }
 
+/** Concurrent id-fetch REQs per relay; well below common max_subscriptions limits. */
+const NEED_ID_FETCH_CONCURRENCY = 4;
+
+/**
+ * Fetch need ids as independent REQs of one bounded filter each, so no single
+ * frame exceeds relay message-size or filter-count limits. Only events whose
+ * id was asked for are kept, so a relay cannot inject unrelated events.
+ */
+async function fetchNeedIdsFromRelay(
+  runtime: RelayRepairRuntime,
+  ids: readonly string[],
+  relayUrl: string,
+  timeoutMs: number | undefined
+): Promise<{ candidates: unknown[]; completed: boolean }> {
+  const wanted = new Set(ids);
+  const chunks = chunkIds(ids);
+  const candidates: unknown[] = [];
+  let completed = true;
+
+  for (let index = 0; index < chunks.length; index += NEED_ID_FETCH_CONCURRENCY) {
+    const batch = chunks.slice(index, index + NEED_ID_FETCH_CONCURRENCY);
+    const results = await Promise.all(
+      batch.map((chunk) =>
+        fetchRelayCandidatesWithCompletion(
+          runtime,
+          [chunk],
+          relayUrl,
+          timeoutMs,
+          'timeline:repair:negentropy:fetch'
+        )
+      )
+    );
+    for (const result of results) {
+      if (!result.completed) completed = false;
+      for (const candidate of result.candidates) {
+        const id = getRawRelayEventId(candidate);
+        if (id !== null && wanted.has(id)) candidates.push(candidate);
+      }
+    }
+  }
+
+  return { candidates, completed };
+}
+
 async function materializeRepairCandidates(
   runtime: RelayRepairRuntime,
   relayUrl: string,
@@ -604,24 +648,48 @@ export async function repairEventsFromRelay(
     }
   }
 
-  const fetched = await fetchRelayCandidatesWithCompletion(
+  const fetched = await fetchNeedIdsFromRelay(
     runtime,
-    chunkIds([...accumulator.needIds]),
+    [...accumulator.needIds],
     options.relayUrl,
-    options.timeoutMs,
-    'timeline:repair:negentropy:fetch'
+    options.timeoutMs
   );
+  // Set difference already proved these ids are missing locally, so the
+  // cursor must not filter them out here (same-second events with a lower id).
   const materialized = await materializeRepairCandidates(
     runtime,
     options.relayUrl,
     fetched.candidates,
-    cursor
+    null
   );
-  // Advance only when the fetch completed and every needed id arrived as a valid event.
-  // A subscription can complete on an internal EOSE timeout or CLOSED, so
-  // completion alone would move the cursor past events that never arrived.
+
+  if (!fetched.completed) {
+    // A chunk was rejected, closed or timed out: surface it and replay with REQ.
+    const fallback = await fallbackRepairEventsFromRelay(
+      runtime,
+      options,
+      'failed',
+      'need-fetch-incomplete'
+    );
+    const repairedIds = [...materialized.repairedIds, ...fallback.repairedIds];
+    return {
+      ...fallback,
+      repairedIds,
+      materializationEmissions: [
+        ...materialized.materializationEmissions,
+        ...fallback.materializationEmissions
+      ],
+      repairEmissions: [
+        ...reconcileNegentropyRepairSubjects(materialized.repairedIds),
+        ...fallback.repairEmissions
+      ]
+    };
+  }
+
+  // Advance only when every needed id arrived as a valid event. A relay that
+  // withholds an id it advertised keeps the cursor where it is.
   const allNeedIdsReceived = [...accumulator.needIds].every((id) => materialized.validIds.has(id));
-  if (fetched.completed && allNeedIdsReceived) {
+  if (allNeedIdsReceived) {
     await advanceRepairSyncCursor(eventsDB, cursorState, materialized.repairedEvents);
   }
 

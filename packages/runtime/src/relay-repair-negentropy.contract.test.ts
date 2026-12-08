@@ -55,7 +55,14 @@ function createFixture(options: {
   intercept?: (request: SyncRequest) => NegentropyTransportResult | null;
   fetchNeverCompletes?: boolean;
   fallbackEvents?: StoredEvent[];
+  /** Relay limits per REQ: violating requests are rejected (CLOSED). */
+  maxFiltersPerReq?: number;
+  maxReqBytes?: number;
+  /** Reject the id-fetch REQs whose index (0-based) is listed. */
+  rejectIdFetchIndexes?: readonly number[];
 }) {
+  const reqFrames: Array<Array<Record<string, unknown>>> = [];
+  let idFetchIndex = 0;
   const syncRequests: SyncRequest[] = [];
   const fetchedFilters: Array<Record<string, unknown>> = [];
   const stored = new Map<string, StoredEvent>();
@@ -88,9 +95,24 @@ function createFixture(options: {
         subscribe(observer: {
           next?: (packet: { event: unknown }) => void;
           complete?: () => void;
+          error?: (error: unknown) => void;
         }) {
           queueMicrotask(() => {
             if (options.fetchNeverCompletes) return;
+            // Each use() is one REQ frame on the wire.
+            reqFrames.push(req.filters);
+            const isIdFetch = req.filters.some((filter) => Array.isArray(filter.ids));
+            const index = isIdFetch ? idFetchIndex++ : -1;
+            const frameBytes = JSON.stringify(['REQ', 'sub', ...req.filters]).length;
+            if (
+              (options.maxFiltersPerReq !== undefined &&
+                req.filters.length > options.maxFiltersPerReq) ||
+              (options.maxReqBytes !== undefined && frameBytes > options.maxReqBytes) ||
+              options.rejectIdFetchIndexes?.includes(index)
+            ) {
+              observer.error?.(new Error('CLOSED: too many filters'));
+              return;
+            }
             for (const filter of req.filters) {
               const ids = Array.isArray(filter.ids) ? (filter.ids as string[]) : null;
               const events = ids
@@ -146,7 +168,7 @@ function createFixture(options: {
     }
   };
 
-  return { runtime, syncRequests, fetchedFilters, stored, cursors };
+  return { runtime, syncRequests, fetchedFilters, stored, cursors, reqFrames };
 }
 
 function fetchedIds(filters: ReadonlyArray<Record<string, unknown>>): string[] {
@@ -316,7 +338,7 @@ describe('@auftakt/runtime negentropy repair against a simulated relay', () => {
     });
   });
 
-  it('does not advance the cursor when the id fetch does not complete', async () => {
+  it('falls back to REQ when the id fetch does not complete', async () => {
     const fixture = createFixture({
       localRefs: [],
       relayRefs: MISSING_EVENTS,
@@ -330,8 +352,66 @@ describe('@auftakt/runtime negentropy repair against a simulated relay', () => {
       timeoutMs: 20
     });
 
-    expect(result.strategy).toBe('negentropy');
+    expect(result).toMatchObject({
+      strategy: 'fallback',
+      capability: 'failed',
+      reason: 'need-fetch-incomplete'
+    });
     expect(fixture.cursors.size).toBe(0);
+  });
+
+  it('surfaces a rejected id-fetch REQ as failure and replays with REQ', async () => {
+    const fixture = createFixture({
+      localRefs: [],
+      relayRefs: MISSING_EVENTS,
+      relayEvents: MISSING_EVENTS,
+      fallbackEvents: MISSING_EVENTS,
+      rejectIdFetchIndexes: [1]
+    });
+
+    const result = await repairEventsFromRelay(fixture.runtime, {
+      relayUrl: RELAY_URL,
+      filters: [{ kinds: [1] }]
+    });
+
+    expect(result).toMatchObject({
+      strategy: 'fallback',
+      capability: 'failed',
+      reason: 'need-fetch-incomplete'
+    });
+    // The first chunk's events are kept and the fallback fills the rest.
+    expect(new Set(result.repairedIds)).toEqual(new Set(MISSING_EVENTS.map((event) => event.id)));
+  });
+
+  it('sends need ids as bounded REQ frames a strict relay accepts', async () => {
+    const many = Array.from({ length: 1_000 }, (_, index) => ({
+      ...syntheticRefs(1)[0],
+      id: createHash('sha256').update(`many-${index}`).digest('hex')
+    })) as NegentropyEventRef[];
+    const fixture = createFixture({
+      localRefs: [],
+      relayRefs: [...many, ...MISSING_EVENTS],
+      relayEvents: MISSING_EVENTS,
+      maxFiltersPerReq: 1,
+      maxReqBytes: 4_000
+    });
+
+    const result = await repairEventsFromRelay(fixture.runtime, {
+      relayUrl: RELAY_URL,
+      filters: [{ kinds: [1] }]
+    });
+
+    expect(result.strategy).toBe('negentropy');
+    expect(result.negentropy?.needCount).toBe(1_060);
+    const idFrames = fixture.reqFrames.filter((frame) =>
+      frame.some((filter) => Array.isArray(filter.ids))
+    );
+    expect(idFrames).toHaveLength(22);
+    for (const frame of idFrames) {
+      expect(frame).toHaveLength(1);
+      expect(JSON.stringify(['REQ', 'sub', ...frame]).length).toBeLessThanOrEqual(4_000);
+    }
+    expect(new Set(result.repairedIds)).toEqual(new Set(MISSING_EVENTS.map((event) => event.id)));
   });
 
   it('does not advance the cursor when a needed id never arrives', async () => {

@@ -631,12 +631,12 @@ describe('@auftakt/runtime relay repair contract', () => {
     expect(result.strategy).toBe('negentropy');
     expect(result.capability).toBe('supported');
     expect(result.repairedIds).toHaveLength(101);
-    expect(fixture.createdRequests).toHaveLength(1);
+    // One independent request (one REQ frame) per bounded chunk.
     expect(
-      fixture.createdRequests[0]?.emitted.map((filter) =>
-        Array.isArray(filter.ids) ? filter.ids.length : 0
+      fixture.createdRequests.map((request) =>
+        request.emitted.map((filter) => (Array.isArray(filter.ids) ? filter.ids.length : 0))
       )
-    ).toEqual([50, 50, 1]);
+    ).toEqual([[50], [50], [1]]);
     expect(fixture.materialized).toHaveLength(101);
   });
 

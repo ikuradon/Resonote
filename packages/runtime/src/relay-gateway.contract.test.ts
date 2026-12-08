@@ -180,38 +180,146 @@ describe('RelayGateway verification planner', () => {
     });
   });
 
-  it('drives fingerprint-mode replies through multiple rounds instead of falling back', async () => {
-    const refs = Array.from({ length: 500 }, (_, index) => ({
-      id: index.toString(16).padStart(64, '0'),
-      created_at: 1_000 + index
+  function refsFor(count: number, offset = 0) {
+    return Array.from({ length: count }, (_, index) => ({
+      id: (index + offset).toString(16).padStart(64, '0'),
+      created_at: 1_000 + index + offset
     }));
-    const missing = refs.slice(450).map((ref) => ref.id);
-    const relay = new NegentropyReconciler(refs);
-    const fetchByReq = vi.fn(async () => []);
-    const gateway = createRelayGateway({
-      requestNegentropySync: async (input) => {
-        let message: string | null = input.initialMessageHex;
-        let rounds = 0;
+  }
+
+  /** Simulated relay: drives every round through the reference responder. */
+  function loopingSync(relayRefs: ReturnType<typeof refsFor>) {
+    const relay = new NegentropyReconciler(relayRefs);
+    return async (input: {
+      initialMessageHex: string;
+      onMessage?: (messageHex: string) => string | null;
+    }) => {
+      let message: string | null = input.initialMessageHex;
+      let rounds = 0;
+      try {
         while (message !== null) {
           const reply = relay.reconcile(message).output ?? '';
           rounds += 1;
           message = input.onMessage ? input.onMessage(reply) : null;
         }
-        return { capability: 'supported', rounds };
-      },
+      } catch (error) {
+        return {
+          capability: 'failed' as const,
+          reason: `reconcile-error: ${(error as Error).message}`,
+          rounds
+        };
+      }
+      return { capability: 'supported' as const, rounds };
+    };
+  }
+
+  /** fetchByReq that serves the requested ids, recording each REQ's filters. */
+  function servingFetch(options: { rejectCall?: number; withhold?: string } = {}) {
+    let call = 0;
+    return vi.fn(async (filters: readonly Record<string, unknown>[]) => {
+      const index = call++;
+      if (index === options.rejectCall) throw new Error('CLOSED: rejected');
+      return filters.flatMap((filter) =>
+        Array.isArray(filter.ids)
+          ? (filter.ids as string[]).filter((id) => id !== options.withhold).map((id) => ({ id }))
+          : [{ id: 'fallback-event' }]
+      );
+    });
+  }
+
+  it('drives fingerprint-mode replies through multiple rounds and fetches in bounded chunks', async () => {
+    const refs = refsFor(500);
+    const missing = refs.slice(380).map((ref) => ref.id);
+    const fetchByReq = servingFetch();
+    const gateway = createRelayGateway({
+      requestNegentropySync: loopingSync(refs),
       fetchByReq,
-      listLocalRefs: vi.fn(async () => refs.slice(0, 450))
+      listLocalRefs: vi.fn(async () => refs.slice(0, 380))
     });
 
     const result = await gateway.verify([{ kinds: [1] }], { relayUrl: 'wss://relay.example' });
 
     expect(result.strategy).toBe('negentropy');
-    expect(fetchByReq).toHaveBeenCalledTimes(1);
-    expect(fetchByReq).toHaveBeenCalledWith([{ ids: expect.any(Array) }], {
+    // 120 ids => three independent REQs of one filter each: 50, 50, 20.
+    const calls = fetchByReq.mock.calls.map(([filters]) => filters);
+    expect(calls.map((filters) => filters.length)).toEqual([1, 1, 1]);
+    expect(calls.map((filters) => (filters[0]?.ids as string[]).length).sort()).toEqual([
+      20, 50, 50
+    ]);
+    expect(
+      new Set(result.candidates.map((candidate) => (candidate.event as { id: string }).id))
+    ).toEqual(new Set(missing));
+  });
+
+  it('falls back to the original filter when an id chunk is rejected', async () => {
+    const refs = refsFor(200);
+    const fetchByReq = servingFetch({ rejectCall: 1 });
+    const gateway = createRelayGateway({
+      requestNegentropySync: loopingSync(refs),
+      fetchByReq,
+      listLocalRefs: vi.fn(async () => [])
+    });
+
+    const result = await gateway.verify([{ kinds: [1] }], { relayUrl: 'wss://relay.example' });
+
+    expect(result.strategy).toBe('fallback-req');
+    expect(fetchByReq).toHaveBeenLastCalledWith([{ kinds: [1] }], {
       relayUrl: 'wss://relay.example'
     });
-    const [[filters]] = fetchByReq.mock.calls as unknown as [[Array<{ ids: string[] }>]];
-    expect(new Set(filters.flatMap((filter) => filter.ids))).toEqual(new Set(missing));
+  });
+
+  it('falls back to the original filter when the relay withholds an advertised id', async () => {
+    const refs = refsFor(10);
+    const fetchByReq = servingFetch({ withhold: refs[3]?.id });
+    const gateway = createRelayGateway({
+      requestNegentropySync: loopingSync(refs),
+      fetchByReq,
+      listLocalRefs: vi.fn(async () => [])
+    });
+
+    const result = await gateway.verify([{ kinds: [1] }], { relayUrl: 'wss://relay.example' });
+
+    expect(result.strategy).toBe('fallback-req');
+    expect(result.candidates.map((candidate) => (candidate.event as { id: string }).id)).toContain(
+      'fallback-event'
+    );
+  });
+
+  it('falls back when need ids exceed the cap', async () => {
+    const refs = refsFor(10_050);
+    const fetchByReq = servingFetch();
+    const gateway = createRelayGateway({
+      requestNegentropySync: loopingSync(refs),
+      fetchByReq,
+      listLocalRefs: vi.fn(async () => [])
+    });
+
+    const result = await gateway.verify([{ kinds: [1] }], { relayUrl: 'wss://relay.example' });
+
+    expect(result.strategy).toBe('fallback-req');
+    expect(fetchByReq).toHaveBeenCalledTimes(1);
+    expect(fetchByReq).toHaveBeenCalledWith([{ kinds: [1] }], { relayUrl: 'wss://relay.example' });
+  });
+
+  it('does not accept partial ids from a session that failed after some rounds', async () => {
+    const refs = refsFor(300);
+    const relay = new NegentropyReconciler(refs);
+    const fetchByReq = servingFetch();
+    const gateway = createRelayGateway({
+      requestNegentropySync: async (input) => {
+        // One round processed, then the relay times out: the real session's shape.
+        input.onMessage?.(relay.reconcile(input.initialMessageHex).output ?? '');
+        return { capability: 'failed' as const, reason: 'timeout', rounds: 1 };
+      },
+      fetchByReq,
+      listLocalRefs: vi.fn(async () => refs.slice(0, 100))
+    });
+
+    const result = await gateway.verify([{ kinds: [1] }], { relayUrl: 'wss://relay.example' });
+
+    expect(result.strategy).toBe('fallback-req');
+    expect(fetchByReq).toHaveBeenCalledTimes(1);
+    expect(fetchByReq).toHaveBeenCalledWith([{ kinds: [1] }], { relayUrl: 'wss://relay.example' });
   });
 
   it('falls back to REQ when a single-message transport leaves reconciliation incomplete', async () => {

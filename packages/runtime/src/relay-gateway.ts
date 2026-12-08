@@ -12,6 +12,8 @@ export interface RelayGatewayNegentropyResult {
 
 /** Ids per REQ filter when fetching ids discovered by negentropy. */
 const GATEWAY_FETCH_CHUNK_SIZE = 50;
+/** Concurrent id-fetch REQs per relay. */
+const GATEWAY_FETCH_CONCURRENCY = 4;
 /** Cap on distinct need ids; beyond it the bounded REQ fallback is used instead. */
 const GATEWAY_MAX_NEED_IDS = 10_000;
 
@@ -92,8 +94,20 @@ export function createRelayGateway(deps: {
       }
 
       if (needIds.size > 0) {
-        const events = await deps.fetchByReq(chunkIds([...needIds]), options);
-        return { strategy: 'negentropy', candidates: toCandidates(events, options.relayUrl) };
+        const fetched = await fetchNeedIds(deps, [...needIds], options);
+        if (!fetched.complete) {
+          // A chunk was rejected or the relay withheld ids it advertised: the
+          // read must not silently lose events, so replay the original filter.
+          const events = await deps.fetchByReq(filters, options);
+          return {
+            strategy: 'fallback-req',
+            candidates: toCandidates([...fetched.events, ...events], options.relayUrl)
+          };
+        }
+        return {
+          strategy: 'negentropy',
+          candidates: toCandidates(fetched.events, options.relayUrl)
+        };
       }
 
       return { strategy: 'negentropy', candidates: [] };
@@ -123,6 +137,57 @@ function completeSingleRoundResult(
   } catch {
     return false;
   }
+}
+
+type GatewayDeps = Parameters<typeof createRelayGateway>[0];
+
+function eventId(event: unknown): string | null {
+  if (typeof event !== 'object' || event === null) return null;
+  const id = (event as { id?: unknown }).id;
+  return typeof id === 'string' ? id : null;
+}
+
+/**
+ * Fetch need ids as independent bounded REQs (one filter of at most 50 ids
+ * each), keep only events that were asked for, and report whether every id
+ * arrived. A rejected chunk (fetchByReq throws) counts as incomplete.
+ */
+async function fetchNeedIds(
+  deps: GatewayDeps,
+  ids: readonly string[],
+  options: { readonly relayUrl: string }
+): Promise<{ events: unknown[]; complete: boolean }> {
+  const wanted = new Set(ids);
+  const received = new Set<string>();
+  const events: unknown[] = [];
+  let complete = true;
+  const chunks = chunkIds(ids);
+
+  for (let index = 0; index < chunks.length; index += GATEWAY_FETCH_CONCURRENCY) {
+    const batch = chunks.slice(index, index + GATEWAY_FETCH_CONCURRENCY);
+    const results = await Promise.all(
+      batch.map((chunk) =>
+        deps.fetchByReq([chunk], options).then(
+          (chunkEvents) => chunkEvents,
+          () => null
+        )
+      )
+    );
+    for (const chunkEvents of results) {
+      if (chunkEvents === null) {
+        complete = false;
+        continue;
+      }
+      for (const event of chunkEvents) {
+        const id = eventId(event);
+        if (id === null || !wanted.has(id) || received.has(id)) continue;
+        received.add(id);
+        events.push(event);
+      }
+    }
+  }
+
+  return { events, complete: complete && received.size === wanted.size };
 }
 
 function chunkIds(ids: readonly string[]): Record<string, unknown>[] {
