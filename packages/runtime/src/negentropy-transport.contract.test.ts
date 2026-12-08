@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { createRelaySession } from './index.js';
+import { type NegentropyItem, NegentropyReconciler } from './negentropy-reconciler.js';
 
 type Listener = (event?: unknown) => void;
 
@@ -11,6 +12,7 @@ class FakeWebSocket {
   readonly sent: unknown[] = [];
   readonly listeners: Record<string, Listener[]> = { open: [], message: [], error: [], close: [] };
   readyState = 0;
+  static onSent: ((socket: FakeWebSocket, packet: unknown[]) => void) | null = null;
 
   constructor(readonly url: string) {
     FakeWebSocket.instances.push(this);
@@ -21,7 +23,10 @@ class FakeWebSocket {
   }
 
   send(payload: string): void {
-    this.sent.push(JSON.parse(payload));
+    const packet = JSON.parse(payload) as unknown[];
+    this.sent.push(packet);
+    const onSent = FakeWebSocket.onSent;
+    if (onSent) queueMicrotask(() => onSent(this, packet));
   }
 
   close(): void {
@@ -55,6 +60,7 @@ describe('@auftakt/runtime negentropy transport contract', () => {
 
   beforeEach(() => {
     FakeWebSocket.instances = [];
+    FakeWebSocket.onSent = null;
     Object.defineProperty(globalThis, 'WebSocket', {
       configurable: true,
       writable: true,
@@ -99,5 +105,167 @@ describe('@auftakt/runtime negentropy transport contract', () => {
     });
 
     session.dispose();
+  });
+
+  async function openSession(
+    request: Partial<Parameters<ReturnType<typeof createRelaySession>['requestNegentropySync']>[0]>
+  ) {
+    const session = createRelaySession({
+      defaultRelays: ['wss://relay.contract.test'],
+      eoseTimeout: 100
+    });
+    const resultPromise = session.requestNegentropySync({
+      relayUrl: 'wss://relay.contract.test',
+      filter: { kinds: [1] },
+      initialMessageHex: '6100000200',
+      timeoutMs: 200,
+      ...request
+    });
+    await waitUntil(() => FakeWebSocket.instances.length > 0);
+    const socket = FakeWebSocket.instances[0];
+    socket.open();
+    await waitUntil(() => socket.sent.length > 0);
+    const subId = (socket.sent[0] as [string, string])[1];
+    return { session, socket, subId, resultPromise };
+  }
+
+  function makeItems(count: number, offset = 0): NegentropyItem[] {
+    return Array.from({ length: count }, (_, index) => ({
+      id: (index + offset).toString(16).padStart(64, '0'),
+      created_at: 1_700_000_000 + index + offset
+    }));
+  }
+
+  it('drives multi-round reconciliation until the client has nothing left to ask', async () => {
+    const shared = makeItems(3_000);
+    const relayOnly = makeItems(400, 100_000);
+    const relay = new NegentropyReconciler([...shared, ...relayOnly], { frameSizeLimit: 4_096 });
+    const client = new NegentropyReconciler(shared, { frameSizeLimit: 4_096 });
+    const needIds = new Set<string>();
+    FakeWebSocket.onSent = (socket, packet) => {
+      if (packet[0] === 'NEG-OPEN') {
+        socket.message(['NEG-MSG', packet[1], relay.reconcile(packet[3] as string).output]);
+      } else if (packet[0] === 'NEG-MSG') {
+        socket.message(['NEG-MSG', packet[1], relay.reconcile(packet[2] as string).output]);
+      }
+    };
+
+    const { session, socket, resultPromise } = await openSession({
+      initialMessageHex: client.initiate(),
+      onMessage: (messageHex) => {
+        const step = client.reconcile(messageHex);
+        for (const id of step.needIds) needIds.add(id);
+        return step.output;
+      }
+    });
+
+    const result = await resultPromise;
+    expect(result.capability).toBe('supported');
+    expect(result.rounds).toBeGreaterThan(1);
+    expect(needIds).toEqual(new Set(relayOnly.map((item) => item.id)));
+    const types = socket.sent.map((packet) => (packet as unknown[])[0]);
+    expect(types[0]).toBe('NEG-OPEN');
+    expect(types.at(-1)).toBe('NEG-CLOSE');
+    expect(types.filter((type) => type === 'NEG-MSG').length).toBe((result.rounds ?? 0) - 1);
+    for (const packet of socket.sent) {
+      const hex =
+        (packet as unknown[])[0] === 'NEG-OPEN'
+          ? (packet as unknown[])[3]
+          : (packet as unknown[])[2];
+      if (typeof hex === 'string') expect(hex.length / 2).toBeLessThanOrEqual(4_096);
+    }
+    session.dispose();
+  });
+
+  it('fails a session immediately when the relay sends a NOTICE', async () => {
+    const { session, socket, resultPromise } = await openSession({
+      timeoutMs: 60_000,
+      onMessage: () => null
+    });
+    const started = Date.now();
+    socket.message(['NOTICE', 'rate limited: slow down']);
+
+    await expect(resultPromise).resolves.toMatchObject({
+      capability: 'failed',
+      reason: 'notice: rate limited: slow down'
+    });
+    expect(Date.now() - started).toBeLessThan(1_000);
+    session.dispose();
+  });
+
+  it.each([
+    'ERROR: bad msg: unknown cmd',
+    'could not parse command',
+    'negentropy disabled',
+    'Unknown message type: NEG-OPEN'
+  ])('classifies NOTICE "%s" as unsupported', async (notice) => {
+    const { session, socket, resultPromise } = await openSession({ onMessage: () => null });
+    socket.message(['NOTICE', notice]);
+    await expect(resultPromise).resolves.toMatchObject({ capability: 'unsupported' });
+    session.dispose();
+  });
+
+  it('treats blocked NEG-ERR as a transient failure and other errors as unsupported', async () => {
+    const blocked = await openSession({ onMessage: () => null });
+    blocked.socket.message(['NEG-ERR', blocked.subId, 'blocked: too many records']);
+    await expect(blocked.resultPromise).resolves.toMatchObject({
+      capability: 'failed',
+      reason: 'blocked: too many records'
+    });
+    blocked.session.dispose();
+    FakeWebSocket.instances = [];
+
+    const closed = await openSession({ onMessage: () => null });
+    closed.socket.message(['CLOSED', closed.subId, 'auth-required: nope']);
+    await expect(closed.resultPromise).resolves.toMatchObject({ capability: 'unsupported' });
+    closed.session.dispose();
+  });
+
+  it('enforces the round cap', async () => {
+    FakeWebSocket.onSent = (socket, packet) => {
+      if (packet[0] === 'NEG-OPEN' || packet[0] === 'NEG-MSG') {
+        socket.message(['NEG-MSG', packet[1], '6100000200']);
+      }
+    };
+    const { session, resultPromise } = await openSession({
+      maxRounds: 3,
+      onMessage: () => '6100000200'
+    });
+    await expect(resultPromise).resolves.toMatchObject({
+      capability: 'failed',
+      reason: 'round-limit',
+      rounds: 3
+    });
+    session.dispose();
+  });
+
+  it('applies the timeout per round and reports reconcile errors', async () => {
+    let replies = 0;
+    FakeWebSocket.onSent = (socket, packet) => {
+      if (packet[0] !== 'NEG-OPEN' && packet[0] !== 'NEG-MSG') return;
+      replies += 1;
+      // Each reply arrives after 60% of the per-round timeout.
+      setTimeout(() => socket.message(['NEG-MSG', packet[1], 'reply']), 60);
+    };
+    const { session, resultPromise } = await openSession({
+      timeoutMs: 100,
+      onMessage: () => (replies < 4 ? 'next' : null)
+    });
+    await expect(resultPromise).resolves.toMatchObject({ capability: 'supported', rounds: 4 });
+    session.dispose();
+    FakeWebSocket.instances = [];
+    FakeWebSocket.onSent = null;
+
+    const broken = await openSession({
+      onMessage: () => {
+        throw new Error('bad frame');
+      }
+    });
+    broken.socket.message(['NEG-MSG', broken.subId, 'zz']);
+    await expect(broken.resultPromise).resolves.toMatchObject({
+      capability: 'failed',
+      reason: 'reconcile-error: bad frame'
+    });
+    broken.session.dispose();
   });
 });

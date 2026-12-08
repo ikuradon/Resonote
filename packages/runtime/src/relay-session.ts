@@ -89,7 +89,54 @@ export interface NegentropyRequestOptions {
   readonly relayUrl: string;
   readonly filter: Filter;
   readonly initialMessageHex: string;
+  /** Per-round timeout: reset whenever the relay answers. */
   readonly timeoutMs?: number;
+  /**
+   * Multi-round driver. Receives every relay message and returns the next
+   * message to send, or null once reconciliation is complete. Without it the
+   * first relay message settles the request (single-round probe).
+   */
+  readonly onMessage?: (messageHex: string) => string | null;
+  /** Upper bound on relay messages processed by `onMessage`. */
+  readonly maxRounds?: number;
+}
+
+const DEFAULT_NEGENTROPY_MAX_ROUNDS = 32;
+
+/** NIP-01 machine-readable prefixes that mean "try again later", not "unsupported". */
+const TRANSIENT_NEGENTROPY_ERROR_PREFIXES = ['blocked:', 'closed:', 'rate-limited:', 'error:'];
+
+function classifyNegentropyRelayError(reason: string): NegentropyTransportResult['capability'] {
+  const normalized = reason.trim().toLowerCase();
+  return TRANSIENT_NEGENTROPY_ERROR_PREFIXES.some((prefix) => normalized.startsWith(prefix))
+    ? 'failed'
+    : 'unsupported';
+}
+
+/**
+ * A NOTICE received while a negentropy session is open fails that session.
+ * Only notices that clearly reject the command mark the relay unsupported.
+ */
+function classifyNegentropyNotice(notice: string): NegentropyTransportResult['capability'] {
+  const normalized = notice.toLowerCase();
+  if (
+    /negentropy[^.]*\b(disabled|not (supported|enabled|available)|unsupported)\b/.test(normalized)
+  ) {
+    return 'unsupported';
+  }
+  if (
+    /\b(unknown|unsupported|unrecognized|unrecognised|unhandled)\b[^.]*\b(cmd|command|message|msg|verb|type)\b/.test(
+      normalized
+    )
+  ) {
+    return 'unsupported';
+  }
+  if (
+    /could not parse command|neg-open[^.]*\b(unknown|unsupported|not supported)\b/.test(normalized)
+  ) {
+    return 'unsupported';
+  }
+  return 'failed';
 }
 
 export interface CountRequestOptions {
@@ -1118,6 +1165,8 @@ class RelaySession implements RelaySessionApi {
     const relay = this.getConnection(options.relayUrl);
     const relayUrl = relay.url;
     const subId = createNegentropySubId();
+    const roundTimeoutMs = options.timeoutMs ?? this.eoseTimeout;
+    const maxRounds = options.maxRounds ?? DEFAULT_NEGENTROPY_MAX_ROUNDS;
 
     try {
       await relay.connect();
@@ -1130,6 +1179,8 @@ class RelaySession implements RelaySessionApi {
 
     return new Promise<NegentropyTransportResult>((resolve) => {
       let settled = false;
+      let rounds = 0;
+      let timeout: ReturnType<typeof setTimeout> | undefined;
       const cleanup: Array<() => void> = [];
 
       const finish = (result: NegentropyTransportResult) => {
@@ -1137,28 +1188,93 @@ class RelaySession implements RelaySessionApi {
         settled = true;
         clearTimeout(timeout);
         for (const stop of cleanup.splice(0)) stop();
+        // Harmless after NEG-ERR/CLOSED and guarantees relay-side cleanup otherwise.
         void relay.send(['NEG-CLOSE', subId]).catch(() => {});
-        resolve(result);
+        resolve(options.onMessage ? { ...result, rounds } : result);
+      };
+
+      const armTimeout = () => {
+        clearTimeout(timeout);
+        timeout = setTimeout(() => {
+          finish({
+            capability: 'failed',
+            reason: 'timeout'
+          });
+        }, roundTimeoutMs);
+      };
+
+      const handleNegentropyMessage = (messageHex: string) => {
+        if (!options.onMessage) {
+          finish({
+            capability: 'supported',
+            messageHex
+          });
+          return;
+        }
+
+        rounds += 1;
+        let next: string | null;
+        try {
+          next = options.onMessage(messageHex);
+        } catch (error) {
+          finish({
+            capability: 'failed',
+            reason: `reconcile-error: ${error instanceof Error ? error.message : String(error)}`
+          });
+          return;
+        }
+
+        if (next === null) {
+          finish({
+            capability: 'supported',
+            messageHex
+          });
+          return;
+        }
+
+        if (rounds >= maxRounds) {
+          finish({
+            capability: 'failed',
+            reason: 'round-limit'
+          });
+          return;
+        }
+
+        armTimeout();
+        void relay.send(['NEG-MSG', subId, next]).catch(() => {
+          finish({
+            capability: 'failed',
+            reason: 'transport-send-failed'
+          });
+        });
       };
 
       const messageSub = this.messages.subscribe({
         next: ({ from, message }) => {
           if (from !== relayUrl || !Array.isArray(message)) return;
-          const [type, incomingSubId] = message as [string, string, ...unknown[]];
-          if (incomingSubId !== subId) return;
+          const [type, incomingSubId] = message as [string, unknown, ...unknown[]];
 
-          if (type === 'NEG-MSG' && typeof message[2] === 'string') {
+          if (type === 'NOTICE') {
+            const notice = typeof incomingSubId === 'string' ? incomingSubId : '';
             finish({
-              capability: 'supported',
-              messageHex: message[2]
+              capability: classifyNegentropyNotice(notice),
+              reason: `notice: ${notice}`
             });
             return;
           }
 
-          if (type === 'NEG-ERR') {
+          if (incomingSubId !== subId) return;
+
+          if (type === 'NEG-MSG' && typeof message[2] === 'string') {
+            handleNegentropyMessage(message[2]);
+            return;
+          }
+
+          if (type === 'NEG-ERR' || type === 'CLOSED') {
+            const reason = typeof message[2] === 'string' ? message[2] : 'relay-error';
             finish({
-              capability: 'unsupported',
-              reason: typeof message[2] === 'string' ? message[2] : 'relay-error'
+              capability: classifyNegentropyRelayError(reason),
+              reason
             });
           }
         }
@@ -1182,12 +1298,7 @@ class RelaySession implements RelaySessionApi {
       });
       cleanup.push(() => stateSub.unsubscribe());
 
-      const timeout = setTimeout(() => {
-        finish({
-          capability: 'failed',
-          reason: 'timeout'
-        });
-      }, options.timeoutMs ?? this.eoseTimeout);
+      armTimeout();
 
       void relay.send(['NEG-OPEN', subId, options.filter, options.initialMessageHex]).catch(() => {
         finish({

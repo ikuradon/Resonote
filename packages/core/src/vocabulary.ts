@@ -124,6 +124,8 @@ export interface NegentropyTransportResult {
   readonly capability: NegentropyCapability;
   readonly reason?: string;
   readonly messageHex?: string;
+  /** Relay messages processed when the transport drove a multi-round session. */
+  readonly rounds?: number;
 }
 
 export type ReconcileReasonCode =
