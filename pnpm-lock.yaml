@@ -193,12 +193,19 @@ importers:
       '@auftakt/core':
         specifier: workspace:*
         version: link:../core
+      '@noble/hashes':
+        specifier: ^2.2.0
+        version: 2.2.0
       nostr-typedef:
         specifier: ^0.13.0
         version: 0.13.0
       rxjs:
         specifier: ^7.8.2
         version: 7.8.2
+    devDependencies:
+      nostr-tools:
+        specifier: 2.23.3
+        version: 2.23.3(typescript@6.0.3)
 
 packages:
 
