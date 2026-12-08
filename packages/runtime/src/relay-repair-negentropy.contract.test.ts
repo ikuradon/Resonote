@@ -195,10 +195,10 @@ describe('@auftakt/runtime negentropy repair against a simulated relay', () => {
     expect(result.negentropy?.rounds).toBeGreaterThan(1);
     expect(result.negentropy).toMatchObject({ sessions: 1, haveCount: 0, needCount: 60 });
     expect(new Set(result.repairedIds)).toEqual(new Set(MISSING_EVENTS.map((event) => event.id)));
-    // 60 ids => one full chunk of 50 and a remainder of 10.
-    expect(fixture.fetchedFilters.map((filter) => (filter.ids as string[]).length)).toEqual([
-      50, 10
-    ]);
+    // 60 ids => two REQ frames: one full chunk of 50 and a remainder of 10.
+    expect(
+      fixture.reqFrames.map((frame) => frame.map((filter) => (filter.ids as string[]).length))
+    ).toEqual([[50], [10]]);
     // Every message the client produced honours the configured frame size.
     expect(fixture.syncRequests[0]?.initialMessageHex.length).toBeLessThanOrEqual(4_096 * 2);
     expect(fixture.cursors.size).toBe(1);
