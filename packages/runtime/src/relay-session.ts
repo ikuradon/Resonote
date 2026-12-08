@@ -103,6 +103,19 @@ export interface NegentropyRequestOptions {
 
 const DEFAULT_NEGENTROPY_MAX_ROUNDS = 32;
 
+/**
+ * Relay-supplied NOTICE / NEG-ERR text is untrusted and unbounded. It is
+ * truncated before it is classified or stored, so classification stays cheap
+ * no matter what a hostile relay sends.
+ */
+const MAX_NEGENTROPY_RELAY_REASON_LENGTH = 256;
+
+function truncateRelayReason(reason: string): string {
+  return reason.length > MAX_NEGENTROPY_RELAY_REASON_LENGTH
+    ? reason.slice(0, MAX_NEGENTROPY_RELAY_REASON_LENGTH)
+    : reason;
+}
+
 /** NIP-01 machine-readable prefixes that mean "try again later", not "unsupported". */
 const TRANSIENT_NEGENTROPY_ERROR_PREFIXES = ['blocked:', 'closed:', 'rate-limited:', 'error:'];
 
@@ -119,6 +132,7 @@ function classifyNegentropyRelayError(reason: string): NegentropyTransportResult
  */
 function classifyNegentropyNotice(notice: string): NegentropyTransportResult['capability'] {
   const normalized = notice.toLowerCase();
+  if (normalized.length > MAX_NEGENTROPY_RELAY_REASON_LENGTH) return 'failed';
   if (
     /negentropy[^.]*\b(disabled|not (supported|enabled|available)|unsupported)\b/.test(normalized)
   ) {
@@ -1255,7 +1269,8 @@ class RelaySession implements RelaySessionApi {
           const [type, incomingSubId] = message as [string, unknown, ...unknown[]];
 
           if (type === 'NOTICE') {
-            const notice = typeof incomingSubId === 'string' ? incomingSubId : '';
+            const notice =
+              typeof incomingSubId === 'string' ? truncateRelayReason(incomingSubId) : '';
             finish({
               capability: classifyNegentropyNotice(notice),
               reason: `notice: ${notice}`
@@ -1271,7 +1286,8 @@ class RelaySession implements RelaySessionApi {
           }
 
           if (type === 'NEG-ERR' || type === 'CLOSED') {
-            const reason = typeof message[2] === 'string' ? message[2] : 'relay-error';
+            const reason =
+              typeof message[2] === 'string' ? truncateRelayReason(message[2]) : 'relay-error';
             finish({
               capability: classifyNegentropyRelayError(reason),
               reason

@@ -193,6 +193,19 @@ describe('@auftakt/runtime negentropy transport contract', () => {
     session.dispose();
   });
 
+  it('classifies huge hostile NOTICE text in bounded time', async () => {
+    const { session, socket, resultPromise } = await openSession({ onMessage: () => null });
+    const hostile = `${'negentropy '.repeat(100_000)}unknown`;
+    const started = performance.now();
+    socket.message(['NOTICE', hostile]);
+    const result = await resultPromise;
+
+    expect(performance.now() - started).toBeLessThan(200);
+    expect(result.capability).toBe('failed');
+    expect(result.reason?.length).toBeLessThanOrEqual('notice: '.length + 256);
+    session.dispose();
+  });
+
   it.each([
     'ERROR: bad msg: unknown cmd',
     'could not parse command',
