@@ -238,6 +238,7 @@ describe('@auftakt/resonote public read cutover', () => {
         relayUrl: 'wss://default.example/',
         filter: { kinds: [0], authors: [relayEvent.pubkey], limit: 1 },
         initialMessageHex: EMPTY_NEGENTROPY_ID_LIST_MESSAGE,
+        onMessage: expect.any(Function),
         timeoutMs: 250
       }
     ]);
@@ -374,6 +375,7 @@ describe('@auftakt/resonote public read cutover', () => {
         relayUrl: 'wss://default.example/',
         filter: { kinds: [1], limit: 20 },
         initialMessageHex: EMPTY_NEGENTROPY_ID_LIST_MESSAGE,
+        onMessage: expect.any(Function),
         timeoutMs: 250
       }
     ]);

@@ -1,7 +1,4 @@
-import {
-  decodeNegentropyIdListMessage,
-  encodeNegentropyIdListMessage
-} from './negentropy-message.js';
+import { NegentropyReconciler } from './negentropy-reconciler.js';
 
 export type RelayGatewayStrategy = 'negentropy' | 'fallback-req';
 
@@ -9,7 +6,12 @@ export interface RelayGatewayNegentropyResult {
   readonly capability: 'supported' | 'unsupported' | 'failed';
   readonly messageHex?: string;
   readonly reason?: string;
+  /** Present when the transport drove every round through `onMessage`. */
+  readonly rounds?: number;
 }
+
+/** Ids per REQ filter when fetching ids discovered by negentropy. */
+const GATEWAY_FETCH_CHUNK_SIZE = 50;
 
 export interface RelayGatewayCandidate {
   readonly event: unknown;
@@ -26,6 +28,7 @@ export function createRelayGateway(deps: {
     readonly relayUrl: string;
     readonly filter: Record<string, unknown>;
     readonly initialMessageHex: string;
+    readonly onMessage?: (messageHex: string) => string | null;
   }): Promise<RelayGatewayNegentropyResult>;
   fetchByReq(
     filters: readonly Record<string, unknown>[],
@@ -52,25 +55,39 @@ export function createRelayGateway(deps: {
         const events = await deps.fetchByReq(filters, options);
         return { strategy: 'fallback-req', candidates: toCandidates(events, options.relayUrl) };
       }
+      let reconciler: NegentropyReconciler;
+      let initialMessageHex: string;
+      try {
+        reconciler = new NegentropyReconciler(localRefs);
+        initialMessageHex = reconciler.initiate();
+      } catch {
+        const events = await deps.fetchByReq(filters, options);
+        return { strategy: 'fallback-req', candidates: toCandidates(events, options.relayUrl) };
+      }
+      const needIds = new Set<string>();
+      const applyMessage = (messageHex: string): string | null => {
+        const step = reconciler.reconcile(messageHex);
+        for (const id of step.needIds) needIds.add(id);
+        return step.output;
+      };
+
       const negentropy = await deps.requestNegentropySync({
         relayUrl: options.relayUrl,
         filter: filters[0] ?? {},
-        initialMessageHex: encodeNegentropyIdListMessage(localRefs)
+        initialMessageHex,
+        onMessage: applyMessage
       });
 
-      if (negentropy.capability !== 'supported') {
+      if (
+        negentropy.capability !== 'supported' ||
+        !completeSingleRoundResult(negentropy, applyMessage)
+      ) {
         const events = await deps.fetchByReq(filters, options);
         return { strategy: 'fallback-req', candidates: toCandidates(events, options.relayUrl) };
       }
 
-      const remoteOnlyIds = parseRemoteOnlyIds(negentropy.messageHex, localRefs);
-      if (!remoteOnlyIds) {
-        const events = await deps.fetchByReq(filters, options);
-        return { strategy: 'fallback-req', candidates: toCandidates(events, options.relayUrl) };
-      }
-
-      if (remoteOnlyIds.length > 0) {
-        const events = await deps.fetchByReq([{ ids: remoteOnlyIds }], options);
+      if (needIds.size > 0) {
+        const events = await deps.fetchByReq(chunkIds([...needIds]), options);
         return { strategy: 'negentropy', candidates: toCandidates(events, options.relayUrl) };
       }
 
@@ -86,15 +103,27 @@ function toCandidates(
   return events.map((event) => ({ event, relayUrl }));
 }
 
-function parseRemoteOnlyIds(
-  messageHex: string | undefined,
-  localRefs: readonly { readonly id: string }[]
-): string[] | null {
-  if (!messageHex) return null;
+/**
+ * A transport without a multi-round driver hands back only the first relay
+ * message; accept it when that message alone completes reconciliation.
+ */
+function completeSingleRoundResult(
+  result: RelayGatewayNegentropyResult,
+  applyMessage: (messageHex: string) => string | null
+): boolean {
+  if (result.rounds !== undefined) return true;
+  if (!result.messageHex) return false;
   try {
-    const localIds = new Set(localRefs.map((event) => event.id));
-    return decodeNegentropyIdListMessage(messageHex).filter((id) => !localIds.has(id));
+    return applyMessage(result.messageHex) === null;
   } catch {
-    return null;
+    return false;
   }
+}
+
+function chunkIds(ids: readonly string[]): Record<string, unknown>[] {
+  const chunks: Record<string, unknown>[] = [];
+  for (let index = 0; index < ids.length; index += GATEWAY_FETCH_CHUNK_SIZE) {
+    chunks.push({ ids: ids.slice(index, index + GATEWAY_FETCH_CHUNK_SIZE) });
+  }
+  return chunks;
 }

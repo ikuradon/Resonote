@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
+import { NegentropyReconciler } from './negentropy-reconciler.js';
 import { createRelayGateway } from './relay-gateway.js';
 
 describe('RelayGateway verification planner', () => {
@@ -111,7 +112,8 @@ describe('RelayGateway verification planner', () => {
     expect(requestNegentropySync).toHaveBeenCalledWith({
       relayUrl: 'wss://relay.example',
       filter: { kinds: [1] },
-      initialMessageHex: '6100000200'
+      initialMessageHex: '6100000200',
+      onMessage: expect.any(Function)
     });
   });
 
@@ -176,5 +178,65 @@ describe('RelayGateway verification planner', () => {
     expect(fetchByReq).toHaveBeenCalledWith([{ kinds: [1] }], {
       relayUrl: 'wss://relay.example/'
     });
+  });
+
+  it('drives fingerprint-mode replies through multiple rounds instead of falling back', async () => {
+    const refs = Array.from({ length: 500 }, (_, index) => ({
+      id: index.toString(16).padStart(64, '0'),
+      created_at: 1_000 + index
+    }));
+    const missing = refs.slice(450).map((ref) => ref.id);
+    const relay = new NegentropyReconciler(refs);
+    const fetchByReq = vi.fn(async () => []);
+    const gateway = createRelayGateway({
+      requestNegentropySync: async (input) => {
+        let message: string | null = input.initialMessageHex;
+        let rounds = 0;
+        while (message !== null) {
+          const reply = relay.reconcile(message).output ?? '';
+          rounds += 1;
+          message = input.onMessage ? input.onMessage(reply) : null;
+        }
+        return { capability: 'supported', rounds };
+      },
+      fetchByReq,
+      listLocalRefs: vi.fn(async () => refs.slice(0, 450))
+    });
+
+    const result = await gateway.verify([{ kinds: [1] }], { relayUrl: 'wss://relay.example' });
+
+    expect(result.strategy).toBe('negentropy');
+    expect(fetchByReq).toHaveBeenCalledTimes(1);
+    expect(fetchByReq).toHaveBeenCalledWith([{ ids: expect.any(Array) }], {
+      relayUrl: 'wss://relay.example'
+    });
+    const [[filters]] = fetchByReq.mock.calls as unknown as [[Array<{ ids: string[] }>]];
+    expect(new Set(filters.flatMap((filter) => filter.ids))).toEqual(new Set(missing));
+  });
+
+  it('falls back to REQ when a single-message transport leaves reconciliation incomplete', async () => {
+    const relayRefs = Array.from({ length: 200 }, (_, index) => ({
+      id: index.toString(16).padStart(64, '0'),
+      created_at: 1_000 + index
+    }));
+    const localRefs = relayRefs.slice(0, 100);
+    const client = new NegentropyReconciler(localRefs);
+    const relay = new NegentropyReconciler(relayRefs);
+    // A fingerprint-mode reply that needs another round.
+    const reply = relay.reconcile(client.initiate()).output ?? '';
+    const fetchByReq = vi.fn(async () => []);
+    const gateway = createRelayGateway({
+      requestNegentropySync: vi.fn(async () => ({
+        capability: 'supported' as const,
+        messageHex: reply
+      })),
+      fetchByReq,
+      listLocalRefs: vi.fn(async () => localRefs)
+    });
+
+    const result = await gateway.verify([{ kinds: [1] }], { relayUrl: 'wss://relay.example' });
+
+    expect(result.strategy).toBe('fallback-req');
+    expect(fetchByReq).toHaveBeenCalledWith([{ kinds: [1] }], { relayUrl: 'wss://relay.example' });
   });
 });

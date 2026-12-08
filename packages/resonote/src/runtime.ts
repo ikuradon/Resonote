@@ -425,6 +425,7 @@ async function requestOrdinaryReadNegentropySync(
     readonly relayUrl: string;
     readonly filter: RuntimeFilter;
     readonly initialMessageHex: string;
+    readonly onMessage?: (messageHex: string) => string | null;
   }
 ): Promise<NegentropyTransportResult> {
   const session = (await runtime.getRelaySession()) as Partial<NegentropySessionRuntime>;
@@ -448,6 +449,7 @@ async function requestOrdinaryReadNegentropySync(
       relayUrl: input.relayUrl,
       filter: input.filter,
       initialMessageHex: input.initialMessageHex,
+      onMessage: input.onMessage,
       timeoutMs: ORDINARY_READ_NEGENTROPY_PROBE_TIMEOUT_MS
     });
     if (result.capability !== 'supported') {
@@ -1519,6 +1521,7 @@ interface NegentropySessionRuntime {
     filter: RuntimeFilter;
     initialMessageHex: string;
     timeoutMs?: number;
+    onMessage?: (messageHex: string) => string | null;
   }): Promise<NegentropyTransportResult>;
   use(
     req: {
