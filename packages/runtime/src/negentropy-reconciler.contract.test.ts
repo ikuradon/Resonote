@@ -133,6 +133,40 @@ describe('@auftakt/runtime negentropy reconciler', () => {
     expect(new Set(outcome.needIds)).toEqual(new Set(relayOnly.map((item) => item.id)));
   });
 
+  it('keeps initiator frames within the limit when both sides differ everywhere', () => {
+    const all = makeItems(6_000);
+    // Scattered differences on both sides make every range mismatch, so the
+    // initiator's own split output would exceed the frame without the limit.
+    const client = all.filter((_, index) => index % 7 !== 0);
+    const relay = all.filter((_, index) => index % 11 !== 0);
+    const outcome = runSync(client, relay, 4_096);
+
+    expect(outcome.maxMessageBytes).toBeLessThanOrEqual(4_096);
+    expect(new Set(outcome.needIds)).toEqual(
+      new Set(all.filter((_, index) => index % 7 === 0 && index % 11 !== 0).map((item) => item.id))
+    );
+    expect(new Set(outcome.haveIds)).toEqual(
+      new Set(all.filter((_, index) => index % 11 === 0 && index % 7 !== 0).map((item) => item.id))
+    );
+  });
+
+  it('fingerprints the remainder from the last emitted bound when a frame overflows', () => {
+    // Reference fix (hoytech/negentropy): after an overflow the trailing
+    // fingerprint must cover everything after the last bound written. A peer
+    // holding the responder's exact set then sees a match and stops.
+    const relayItems = makeItems(4_000);
+    const client = relayItems.filter((_, index) => index % 250 !== 7);
+    const initiator = new NegentropyReconciler(client, { frameSizeLimit: 4_096 });
+    const responder = new NegentropyReconciler(relayItems, { frameSizeLimit: 4_096 });
+    const reply = responder.reconcile(initiator.initiate()).output ?? '';
+    // The reply overflowed: it ends with an infinity bound + fingerprint range.
+    expect(reply.slice(-36, -32)).toBe('0001');
+
+    const mirror = new NegentropyReconciler(relayItems, { frameSizeLimit: 4_096 });
+    mirror.initiate();
+    expect(mirror.reconcile(reply)).toEqual({ output: null, haveIds: [], needIds: [] });
+  });
+
   it('finishes in one round when both sides already match', () => {
     const items = makeItems(2_000);
     const outcome = runSync(items, items);
