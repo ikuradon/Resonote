@@ -463,6 +463,32 @@ describe('@auftakt/runtime negentropy repair against a simulated relay', () => {
     expect(new Set(result.repairedIds)).toEqual(new Set(MISSING_EVENTS.map((event) => event.id)));
   });
 
+  it('stops id-fetch waves after the first rejected wave', async () => {
+    const many = Array.from({ length: 500 }, (_, index) => ({
+      ...syntheticRefs(1)[0],
+      id: createHash('sha256').update(`wave-${index}`).digest('hex')
+    })) as NegentropyEventRef[];
+    const fixture = createFixture({
+      localRefs: [],
+      relayRefs: many,
+      relayEvents: [],
+      fallbackEvents: [],
+      rejectIdFetchIndexes: [0]
+    });
+
+    const result = await repairEventsFromRelay(fixture.runtime, {
+      relayUrl: RELAY_URL,
+      filters: [{ kinds: [1] }]
+    });
+
+    expect(result).toMatchObject({ strategy: 'fallback', reason: 'need-fetch-incomplete' });
+    // 10 chunks would be 3 waves; only the first wave of 4 is sent.
+    const idFrames = fixture.reqFrames.filter((frame) =>
+      frame.some((filter) => Array.isArray(filter.ids))
+    );
+    expect(idFrames).toHaveLength(4);
+  });
+
   it('sends need ids as bounded REQ frames a strict relay accepts', async () => {
     const many = Array.from({ length: 1_000 }, (_, index) => ({
       ...syntheticRefs(1)[0],

@@ -14,8 +14,11 @@ export interface RelayGatewayNegentropyResult {
 const GATEWAY_FETCH_CHUNK_SIZE = 50;
 /** Concurrent id-fetch REQs per relay. */
 const GATEWAY_FETCH_CONCURRENCY = 4;
-/** Cap on distinct need ids; beyond it the bounded REQ fallback is used instead. */
-const GATEWAY_MAX_NEED_IDS = 10_000;
+/**
+ * Cap on distinct need ids for an ordinary read (20 chunks). Beyond it a
+ * single REQ for the original filter is cheaper than many id fetches.
+ */
+const GATEWAY_MAX_NEED_IDS = 1_000;
 
 export interface RelayGatewayCandidate {
   readonly event: unknown;
@@ -173,9 +176,10 @@ async function fetchNeedIds(
         )
       )
     );
-    for (const chunkEvents of results) {
+    let waveComplete = true;
+    for (const [offset, chunkEvents] of results.entries()) {
       if (chunkEvents === null) {
-        complete = false;
+        waveComplete = false;
         continue;
       }
       for (const event of chunkEvents) {
@@ -184,6 +188,14 @@ async function fetchNeedIds(
         received.add(id);
         events.push(event);
       }
+      const chunkIdsRequested = (batch[offset]?.ids as string[] | undefined) ?? [];
+      if (chunkIdsRequested.some((id) => !received.has(id))) waveComplete = false;
+    }
+    if (!waveComplete) {
+      // A relay that rejects, stalls or withholds ids gets no further waves:
+      // the caller falls back to one REQ, so a slow relay costs one timeout.
+      complete = false;
+      break;
     }
   }
 

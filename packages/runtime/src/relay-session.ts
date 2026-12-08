@@ -1212,13 +1212,32 @@ class RelaySession implements RelaySessionApi {
     const maxIncomingHexLength =
       (options.maxIncomingMessageBytes ?? DEFAULT_NEGENTROPY_MAX_INCOMING_MESSAGE_BYTES) * 2;
 
+    // The deadline covers connecting too: a relay that never finishes the
+    // handshake must not hold the caller past its budget.
+    const deadlineAt =
+      options.deadlineMs === undefined ? undefined : Date.now() + options.deadlineMs;
+    let connectDeadline: ReturnType<typeof setTimeout> | undefined;
     try {
-      await relay.connect();
+      const connected = await Promise.race([
+        relay.connect().then(() => true),
+        new Promise<false>((resolve) => {
+          if (deadlineAt === undefined) return;
+          connectDeadline = setTimeout(() => resolve(false), deadlineAt - Date.now());
+        })
+      ]);
+      if (!connected) {
+        return {
+          capability: 'failed',
+          reason: 'deadline'
+        };
+      }
     } catch {
       return {
         capability: 'failed',
         reason: 'transport-connect-failed'
       };
+    } finally {
+      clearTimeout(connectDeadline);
     }
 
     return new Promise<NegentropyTransportResult>((resolve) => {
@@ -1227,14 +1246,17 @@ class RelaySession implements RelaySessionApi {
       let gotReply = false;
       let timeout: ReturnType<typeof setTimeout> | undefined;
       const deadline =
-        options.deadlineMs === undefined
+        deadlineAt === undefined
           ? undefined
-          : setTimeout(() => {
-              finish({
-                capability: 'failed',
-                reason: 'deadline'
-              });
-            }, options.deadlineMs);
+          : setTimeout(
+              () => {
+                finish({
+                  capability: 'failed',
+                  reason: 'deadline'
+                });
+              },
+              Math.max(0, deadlineAt - Date.now())
+            );
       const cleanup: Array<() => void> = [];
 
       const finish = (result: NegentropyTransportResult) => {

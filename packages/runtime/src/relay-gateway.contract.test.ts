@@ -286,7 +286,7 @@ describe('RelayGateway verification planner', () => {
   });
 
   it('falls back when need ids exceed the cap', async () => {
-    const refs = refsFor(10_050);
+    const refs = refsFor(1_050);
     const fetchByReq = servingFetch();
     const gateway = createRelayGateway({
       requestNegentropySync: loopingSync(refs),
@@ -299,6 +299,28 @@ describe('RelayGateway verification planner', () => {
     expect(result.strategy).toBe('fallback-req');
     expect(fetchByReq).toHaveBeenCalledTimes(1);
     expect(fetchByReq).toHaveBeenCalledWith([{ kinds: [1] }], { relayUrl: 'wss://relay.example' });
+  });
+
+  it('stops sending id-fetch waves after the first incomplete one', async () => {
+    const refs = refsFor(900);
+    // The relay stalls: every chunk "times out" with no events.
+    const fetchByReq = vi.fn(async (filters: readonly Record<string, unknown>[]) =>
+      filters.some((filter) => Array.isArray(filter.ids)) ? [] : [{ id: 'fallback-event' }]
+    );
+    const gateway = createRelayGateway({
+      requestNegentropySync: loopingSync(refs),
+      fetchByReq,
+      listLocalRefs: vi.fn(async () => [])
+    });
+
+    const result = await gateway.verify([{ kinds: [1] }], { relayUrl: 'wss://relay.example' });
+
+    expect(result.strategy).toBe('fallback-req');
+    // 18 chunks would be 5 waves; only the first wave of 4 plus one fallback REQ go out.
+    expect(fetchByReq).toHaveBeenCalledTimes(5);
+    expect(fetchByReq).toHaveBeenLastCalledWith([{ kinds: [1] }], {
+      relayUrl: 'wss://relay.example'
+    });
   });
 
   it('does not accept partial ids from a session that failed after some rounds', async () => {

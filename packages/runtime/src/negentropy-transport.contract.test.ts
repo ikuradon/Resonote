@@ -302,6 +302,32 @@ describe('@auftakt/runtime negentropy transport contract', () => {
     session.dispose();
   });
 
+  it('counts connecting against the deadline and never opens late', async () => {
+    const session = createRelaySession({
+      defaultRelays: ['wss://relay.contract.test'],
+      eoseTimeout: 100
+    });
+    const resultPromise = session.requestNegentropySync({
+      relayUrl: 'wss://relay.contract.test',
+      filter: { kinds: [1] },
+      initialMessageHex: '6100000200',
+      deadlineMs: 50,
+      onMessage: () => null
+    });
+    await waitUntil(() => FakeWebSocket.instances.length > 0);
+
+    // The socket never opens within the budget.
+    await expect(resultPromise).resolves.toMatchObject({
+      capability: 'failed',
+      reason: 'deadline'
+    });
+    const socket = FakeWebSocket.instances[0];
+    socket.open();
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(sentTypes(socket)).not.toContain('NEG-OPEN');
+    session.dispose();
+  });
+
   it('applies default round and incoming size caps', async () => {
     FakeWebSocket.onSent = (socket, packet) => {
       if (packet[0] === 'NEG-OPEN' || packet[0] === 'NEG-MSG') {

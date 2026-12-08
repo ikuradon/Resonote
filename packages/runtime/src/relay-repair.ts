@@ -369,6 +369,9 @@ async function fetchNeedIdsFromRelay(
         if (id !== null && wanted.has(id)) candidates.push(candidate);
       }
     }
+    // Stop after the first incomplete wave: the caller falls back to REQ, so a
+    // relay that rejects or stalls costs one timeout, not one per wave.
+    if (!completed) break;
   }
 
   return { candidates, completed };
