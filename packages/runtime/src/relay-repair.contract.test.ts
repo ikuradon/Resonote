@@ -221,6 +221,7 @@ describe('@auftakt/runtime relay repair contract', () => {
     ).resolves.toEqual({
       strategy: 'fallback',
       capability: 'unsupported',
+      reason: 'missing-negentropy',
       repairedIds: [missingEvent.id],
       materializationEmissions: [
         {
@@ -262,6 +263,7 @@ describe('@auftakt/runtime relay repair contract', () => {
     ).resolves.toEqual({
       strategy: 'fallback',
       capability: 'unsupported',
+      reason: 'unsupported: relay disabled negentropy',
       repairedIds: [missingEvent.id],
       materializationEmissions: [
         {
@@ -360,6 +362,7 @@ describe('@auftakt/runtime relay repair contract', () => {
     ).resolves.toEqual({
       strategy: 'fallback',
       capability: 'failed',
+      reason: 'reconcile-error: negentropy hex payload contains invalid byte',
       repairedIds: [missingEvent.id],
       materializationEmissions: [
         {
@@ -402,6 +405,7 @@ describe('@auftakt/runtime relay repair contract', () => {
     ).resolves.toEqual({
       strategy: 'fallback',
       capability: 'failed',
+      reason: 'timeout',
       repairedIds: [missingEvent.id],
       materializationEmissions: [
         {
@@ -475,6 +479,7 @@ describe('@auftakt/runtime relay repair contract', () => {
     ).resolves.toEqual({
       strategy: 'negentropy',
       capability: 'supported',
+      negentropy: { sessions: 1, rounds: 1, haveCount: 0, needCount: 2 },
       repairedIds: [missingEvent.id],
       materializationEmissions: [
         {
@@ -530,6 +535,7 @@ describe('@auftakt/runtime relay repair contract', () => {
     ).resolves.toEqual({
       strategy: 'fallback',
       capability: 'unsupported',
+      reason: 'unsupported: relay disabled negentropy',
       repairedIds: [],
       materializationEmissions: [
         {
@@ -574,6 +580,7 @@ describe('@auftakt/runtime relay repair contract', () => {
     ).resolves.toEqual({
       strategy: 'negentropy',
       capability: 'supported',
+      negentropy: { sessions: 1, rounds: 1, haveCount: 0, needCount: 2 },
       repairedIds: [deletionEvent.id],
       materializationEmissions: [
         {

@@ -1,0 +1,336 @@
+import type {
+  NegentropyEventRef,
+  NegentropyTransportResult,
+  OrderedEventCursor,
+  StoredEvent
+} from '@auftakt/core';
+import { filterNegentropyEventRefs, finalizeEvent } from '@auftakt/core';
+import { createHash } from 'node:crypto';
+import { describe, expect, it } from 'vitest';
+
+import { NegentropyReconciler } from './negentropy-reconciler.js';
+import { repairEventsFromRelay } from './relay-repair.js';
+
+const RELAY_URL = 'wss://relay.repair.test';
+const secret = (() => {
+  const bytes = new Uint8Array(32);
+  bytes[31] = 7;
+  return bytes;
+})();
+
+function signedEvent(index: number): StoredEvent {
+  return finalizeEvent(
+    { kind: 1, tags: [], content: `missing:${index}`, created_at: 1_700_100_000 + index },
+    secret
+  ) as StoredEvent;
+}
+
+const MISSING_EVENTS = Array.from({ length: 60 }, (_, index) => signedEvent(index));
+const PUBKEY = MISSING_EVENTS[0]?.pubkey ?? '';
+
+function syntheticRefs(count: number): NegentropyEventRef[] {
+  return Array.from({ length: count }, (_, index) => ({
+    id: createHash('sha256').update(`ref-${index}`).digest('hex'),
+    pubkey: PUBKEY,
+    created_at: 1_700_000_000 + Math.floor(index / 2),
+    kind: 1,
+    tags: []
+  }));
+}
+
+interface SyncRequest {
+  relayUrl: string;
+  filter: Record<string, unknown>;
+  initialMessageHex: string;
+  timeoutMs?: number;
+  onMessage?: (messageHex: string) => string | null;
+  maxRounds?: number;
+}
+
+function createFixture(options: {
+  localRefs: NegentropyEventRef[];
+  relayRefs: NegentropyEventRef[];
+  relayEvents: StoredEvent[];
+  /** Return a transport result to short-circuit a session (e.g. NEG-ERR). */
+  intercept?: (request: SyncRequest) => NegentropyTransportResult | null;
+  fetchNeverCompletes?: boolean;
+  fallbackEvents?: StoredEvent[];
+}) {
+  const syncRequests: SyncRequest[] = [];
+  const fetchedFilters: Array<Record<string, unknown>> = [];
+  const stored = new Map<string, StoredEvent>();
+  const cursors = new Map<string, OrderedEventCursor>();
+  const eventsById = new Map(options.relayEvents.map((event) => [event.id, event]));
+
+  const session = {
+    async requestNegentropySync(request: SyncRequest): Promise<NegentropyTransportResult> {
+      syncRequests.push(request);
+      const intercepted = options.intercept?.(request);
+      if (intercepted) return intercepted;
+
+      const relay = new NegentropyReconciler(
+        filterNegentropyEventRefs(options.relayRefs, [request.filter])
+      );
+      let message: string | null = request.initialMessageHex;
+      let rounds = 0;
+      while (message !== null) {
+        const reply = relay.reconcile(message).output ?? '';
+        rounds += 1;
+        if (rounds > (request.maxRounds ?? 32)) {
+          return { capability: 'failed', reason: 'round-limit', rounds };
+        }
+        message = request.onMessage ? request.onMessage(reply) : null;
+      }
+      return { capability: 'supported', rounds };
+    },
+    use(req: { filters: Array<Record<string, unknown>> }) {
+      return {
+        subscribe(observer: {
+          next?: (packet: { event: unknown }) => void;
+          complete?: () => void;
+        }) {
+          queueMicrotask(() => {
+            if (options.fetchNeverCompletes) return;
+            for (const filter of req.filters) {
+              const ids = Array.isArray(filter.ids) ? (filter.ids as string[]) : null;
+              const events = ids
+                ? ids.flatMap((id) => {
+                    const event = eventsById.get(id);
+                    return event ? [event] : [];
+                  })
+                : (options.fallbackEvents ?? []);
+              for (const event of events) observer.next?.({ event });
+            }
+            observer.complete?.();
+          });
+          return { unsubscribe() {} };
+        }
+      };
+    }
+  };
+
+  const db = {
+    async listNegentropyEventRefs() {
+      return [...options.localRefs, ...stored.values()];
+    },
+    async getSyncCursor(key: string) {
+      return cursors.get(key) ?? null;
+    },
+    async putSyncCursor(record: { key: string; cursor: OrderedEventCursor }) {
+      cursors.set(record.key, record.cursor);
+    },
+    async putWithReconcile(event: StoredEvent) {
+      if (stored.has(event.id)) return { stored: false, emissions: [] };
+      stored.set(event.id, event);
+      return { stored: true, emissions: [] };
+    }
+  };
+
+  const runtime = {
+    async getEventsDB() {
+      return db;
+    },
+    async getRelaySession() {
+      return session;
+    },
+    createBackwardReq() {
+      const filters: Array<Record<string, unknown>> = [];
+      return {
+        filters,
+        emit(input: unknown) {
+          filters.push(input as Record<string, unknown>);
+          fetchedFilters.push(input as Record<string, unknown>);
+        },
+        over() {}
+      };
+    }
+  };
+
+  return { runtime, syncRequests, fetchedFilters, stored, cursors };
+}
+
+function fetchedIds(filters: ReadonlyArray<Record<string, unknown>>): string[] {
+  return filters.flatMap((filter) => (Array.isArray(filter.ids) ? (filter.ids as string[]) : []));
+}
+
+describe('@auftakt/runtime negentropy repair against a simulated relay', () => {
+  it('reconciles thousands of refs over multiple rounds and fetches only missing ids', async () => {
+    const shared = syntheticRefs(4_000);
+    const fixture = createFixture({
+      localRefs: shared,
+      relayRefs: [...shared, ...MISSING_EVENTS],
+      relayEvents: MISSING_EVENTS
+    });
+
+    const result = await repairEventsFromRelay(fixture.runtime, {
+      relayUrl: RELAY_URL,
+      filters: [{ kinds: [1] }],
+      frameSizeLimit: 4_096
+    });
+
+    expect(result.strategy).toBe('negentropy');
+    expect(result.capability).toBe('supported');
+    expect(result.negentropy?.rounds).toBeGreaterThan(1);
+    expect(result.negentropy).toMatchObject({ sessions: 1, haveCount: 0, needCount: 60 });
+    expect(new Set(result.repairedIds)).toEqual(new Set(MISSING_EVENTS.map((event) => event.id)));
+    // 60 ids => one full chunk of 50 and a remainder of 10.
+    expect(fixture.fetchedFilters.map((filter) => (filter.ids as string[]).length)).toEqual([
+      50, 10
+    ]);
+    // Every message the client produced honours the configured frame size.
+    expect(fixture.syncRequests[0]?.initialMessageHex.length).toBeLessThanOrEqual(4_096 * 2);
+    expect(fixture.cursors.size).toBe(1);
+  });
+
+  it('deduplicates need ids reported by several sessions before fetching', async () => {
+    const fixture = createFixture({
+      localRefs: syntheticRefs(500),
+      relayRefs: [...syntheticRefs(500), ...MISSING_EVENTS],
+      relayEvents: MISSING_EVENTS
+    });
+
+    const result = await repairEventsFromRelay(fixture.runtime, {
+      relayUrl: RELAY_URL,
+      // Overlapping filters: every missing id is reported twice.
+      filters: [{ kinds: [1] }, { kinds: [1], authors: [PUBKEY] }]
+    });
+
+    expect(result.negentropy).toMatchObject({ sessions: 2, needCount: 60 });
+    const ids = fetchedIds(fixture.fetchedFilters);
+    expect(ids).toHaveLength(60);
+    expect(new Set(ids).size).toBe(60);
+    expect(result.repairedIds).toHaveLength(60);
+  });
+
+  it('retries a blocked window as narrower windows before succeeding', async () => {
+    const fixture = createFixture({
+      localRefs: [],
+      relayRefs: MISSING_EVENTS,
+      relayEvents: MISSING_EVENTS,
+      intercept: (request) =>
+        typeof request.filter.until !== 'number' && typeof request.filter.since !== 'number'
+          ? { capability: 'failed', reason: 'blocked: too many records' }
+          : null
+    });
+
+    const result = await repairEventsFromRelay(fixture.runtime, {
+      relayUrl: RELAY_URL,
+      filters: [{ kinds: [1] }]
+    });
+
+    expect(result.strategy).toBe('negentropy');
+    expect(result.negentropy).toMatchObject({ sessions: 3, needCount: 60 });
+    const [, lower, upper] = fixture.syncRequests.map((request) => request.filter);
+    expect(lower).toMatchObject({ since: 0 });
+    expect(typeof lower?.until).toBe('number');
+    expect(upper).toMatchObject({ since: (lower?.until as number) + 1 });
+    expect(upper?.until).toBeUndefined();
+    expect(result.repairedIds).toHaveLength(60);
+  });
+
+  it('falls back to REQ after the narrowing bound without caching the relay as unsupported', async () => {
+    const fixture = createFixture({
+      localRefs: [],
+      relayRefs: MISSING_EVENTS,
+      relayEvents: MISSING_EVENTS,
+      fallbackEvents: MISSING_EVENTS.slice(0, 3),
+      intercept: () => ({ capability: 'failed', reason: 'blocked: too many records' })
+    });
+
+    const first = await repairEventsFromRelay(fixture.runtime, {
+      relayUrl: RELAY_URL,
+      filters: [{ kinds: [1] }],
+      maxBlockedSplitDepth: 1
+    });
+
+    expect(first).toMatchObject({
+      strategy: 'fallback',
+      capability: 'failed',
+      reason: 'blocked: too many records'
+    });
+    // Initial window, then the first narrowed half fails and stops the retry.
+    expect(fixture.syncRequests).toHaveLength(2);
+    expect(first.repairedIds).toHaveLength(3);
+
+    await repairEventsFromRelay(fixture.runtime, {
+      relayUrl: RELAY_URL,
+      filters: [{ kinds: [1] }],
+      maxBlockedSplitDepth: 0
+    });
+    expect(fixture.syncRequests).toHaveLength(3);
+  });
+
+  it('caches unsupported only for notices that reject negentropy', async () => {
+    let notice = 'notice: rate limited';
+    let capability: NegentropyTransportResult['capability'] = 'failed';
+    const fixture = createFixture({
+      localRefs: [],
+      relayRefs: [],
+      relayEvents: [],
+      intercept: () => ({ capability, reason: notice })
+    });
+
+    const transient = await repairEventsFromRelay(fixture.runtime, {
+      relayUrl: RELAY_URL,
+      filters: [{ kinds: [1] }]
+    });
+    expect(transient).toMatchObject({ strategy: 'fallback', capability: 'failed' });
+
+    notice = 'notice: ERROR: bad msg: unknown cmd';
+    capability = 'unsupported';
+    await repairEventsFromRelay(fixture.runtime, {
+      relayUrl: RELAY_URL,
+      filters: [{ kinds: [1] }]
+    });
+    const cached = await repairEventsFromRelay(fixture.runtime, {
+      relayUrl: RELAY_URL,
+      filters: [{ kinds: [1] }]
+    });
+
+    expect(fixture.syncRequests).toHaveLength(2);
+    expect(cached).toMatchObject({
+      strategy: 'fallback',
+      capability: 'unsupported',
+      reason: 'cached-unsupported'
+    });
+  });
+
+  it('falls back when the round cap is hit', async () => {
+    const fixture = createFixture({
+      localRefs: [],
+      relayRefs: syntheticRefs(3_000),
+      relayEvents: []
+    });
+
+    const result = await repairEventsFromRelay(fixture.runtime, {
+      relayUrl: RELAY_URL,
+      filters: [{ kinds: [1] }],
+      frameSizeLimit: 4_096,
+      maxRounds: 1
+    });
+
+    expect(result).toMatchObject({
+      strategy: 'fallback',
+      capability: 'failed',
+      reason: 'round-limit'
+    });
+  });
+
+  it('does not advance the cursor when the id fetch does not complete', async () => {
+    const fixture = createFixture({
+      localRefs: [],
+      relayRefs: MISSING_EVENTS,
+      relayEvents: MISSING_EVENTS,
+      fetchNeverCompletes: true
+    });
+
+    const result = await repairEventsFromRelay(fixture.runtime, {
+      relayUrl: RELAY_URL,
+      filters: [{ kinds: [1] }],
+      timeoutMs: 20
+    });
+
+    expect(result.strategy).toBe('negentropy');
+    expect(fixture.cursors.size).toBe(0);
+  });
+});
