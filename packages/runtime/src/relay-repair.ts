@@ -16,10 +16,7 @@ import {
   validateRelayEvent
 } from '@auftakt/core';
 
-import {
-  decodeNegentropyIdListMessage,
-  encodeNegentropyIdListMessage
-} from './negentropy-message.js';
+import { NegentropyReconciler } from './negentropy-reconciler.js';
 import { REPAIR_REQUEST_COALESCING_SCOPE } from './request-planning.js';
 
 type RuntimeFilter = Record<string, unknown>;
@@ -27,12 +24,37 @@ type RuntimeFilter = Record<string, unknown>;
 export interface RelayRepairOptions {
   readonly relayUrl: string;
   readonly filters: readonly RuntimeFilter[];
+  /** Timeout for REQ fetches and for each negentropy round. */
   readonly timeoutMs?: number;
+  /** Byte cap for every negentropy message this client sends. */
+  readonly frameSizeLimit?: number;
+  /** Cap on relay messages per negentropy session. */
+  readonly maxRounds?: number;
+  /** How many times a `blocked:` window may be halved before falling back to REQ. */
+  readonly maxBlockedSplitDepth?: number;
+  /** Total extra sessions narrowed retries may open in one repair. */
+  readonly maxBlockedRetrySessions?: number;
+  /** Cap on distinct need ids per repair; beyond it REQ replay is cheaper and bounded. */
+  readonly maxNeedIds?: number;
+}
+
+export interface NegentropyRepairStats {
+  /** Negentropy sessions opened, including narrowed retries. */
+  readonly sessions: number;
+  /** Relay messages processed across all sessions. */
+  readonly rounds: number;
+  /** Local ids the relay does not have. Repair is download-only, so they are only counted. */
+  readonly haveCount: number;
+  /** Distinct relay ids missing locally, fetched by id. */
+  readonly needCount: number;
 }
 
 export interface RelayRepairResult {
   readonly strategy: 'negentropy' | 'fallback';
   readonly capability: NegentropyTransportResult['capability'];
+  /** Why negentropy was not used, when it failed or was unsupported. */
+  readonly reason?: string;
+  readonly negentropy?: NegentropyRepairStats;
   readonly repairedIds: readonly string[];
   readonly repairEmissions: readonly ReconcileEmission[];
   readonly materializationEmissions: readonly ReconcileEmission[];
@@ -74,6 +96,8 @@ interface NegentropySessionRuntime {
     filter: Record<string, unknown>;
     initialMessageHex: string;
     timeoutMs?: number;
+    onMessage?: (messageHex: string) => string | null;
+    maxRounds?: number;
   }): Promise<NegentropyTransportResult>;
   use(
     req: { emit(input: unknown): void; over(): void },
@@ -112,7 +136,20 @@ function isNegentropyRelayUnsupported(runtime: object, relayUrl: string): boolea
   return getUnsupportedNegentropyRelayCache(runtime).has(relayUrl);
 }
 
-function chunkIds(ids: readonly string[], size = 50): RuntimeFilter[] {
+/**
+ * Ids per REQ filter when fetching negentropy `need` ids: ~3.3 KB of JSON per
+ * filter, well below relay frame caps and per-filter id limits.
+ */
+const NEGENTROPY_FETCH_CHUNK_SIZE = 50;
+/**
+ * Halving from the Nostr epoch reaches ~month-sized windows at depth 6; the
+ * session budget below keeps dense windows from fanning out to 2^depth.
+ */
+const DEFAULT_MAX_BLOCKED_SPLIT_DEPTH = 6;
+const DEFAULT_MAX_BLOCKED_RETRY_SESSIONS = 12;
+const DEFAULT_MAX_NEED_IDS = 10_000;
+
+function chunkIds(ids: readonly string[], size = NEGENTROPY_FETCH_CHUNK_SIZE): RuntimeFilter[] {
   const chunks: RuntimeFilter[] = [];
   for (let index = 0; index < ids.length; index += size) {
     chunks.push({ ids: ids.slice(index, index + size) });
@@ -237,7 +274,18 @@ async function fetchRelayCandidateEventsFromRelay(
   timeoutMs: number | undefined,
   scope: string
 ): Promise<unknown[]> {
-  if (filters.length === 0) return [];
+  return (await fetchRelayCandidatesWithCompletion(runtime, filters, relayUrl, timeoutMs, scope))
+    .candidates;
+}
+
+async function fetchRelayCandidatesWithCompletion(
+  runtime: RelayRepairRuntime,
+  filters: readonly RuntimeFilter[],
+  relayUrl: string,
+  timeoutMs: number | undefined,
+  scope: string
+): Promise<{ candidates: unknown[]; completed: boolean }> {
+  if (filters.length === 0) return { candidates: [], completed: true };
 
   const relaySession = (await runtime.getRelaySession()) as NegentropySessionRuntime;
   const req = runtime.createBackwardReq({
@@ -250,9 +298,9 @@ async function fetchRelayCandidateEventsFromRelay(
 
   const candidates: unknown[] = [];
 
-  return new Promise<unknown[]>((resolve) => {
+  return new Promise<{ candidates: unknown[]; completed: boolean }>((resolve) => {
     let settled = false;
-    const timeout = setTimeout(() => finish(), timeoutMs ?? 10_000);
+    const timeout = setTimeout(() => finish(false), timeoutMs ?? 10_000);
 
     const sub = relaySession
       .use(req, {
@@ -265,21 +313,76 @@ async function fetchRelayCandidateEventsFromRelay(
         next: (packet) => {
           candidates.push(packet.event);
         },
-        complete: () => finish(),
-        error: () => finish()
+        complete: () => finish(true),
+        error: () => finish(false)
       });
 
     for (const filter of filters) req.emit(filter);
     req.over();
 
-    function finish() {
+    function finish(completed: boolean) {
       if (settled) return;
       settled = true;
       clearTimeout(timeout);
       sub.unsubscribe();
-      resolve(candidates);
+      resolve({ candidates, completed });
     }
   });
+}
+
+/** Concurrent id-fetch REQs per relay; well below common max_subscriptions limits. */
+const NEED_ID_FETCH_CONCURRENCY = 4;
+
+/**
+ * Fetch need ids as independent REQs of one bounded filter each, so no single
+ * frame exceeds relay message-size or filter-count limits. Only events whose
+ * id was asked for are kept, so a relay cannot inject unrelated events.
+ */
+async function fetchNeedIdsFromRelay(
+  runtime: RelayRepairRuntime,
+  ids: readonly string[],
+  relayUrl: string,
+  timeoutMs: number | undefined
+): Promise<{ candidates: unknown[]; completed: boolean }> {
+  const wanted = new Set(ids);
+  const chunks = chunkIds(ids);
+  const candidates: unknown[] = [];
+  let completed = true;
+
+  for (let index = 0; index < chunks.length; index += NEED_ID_FETCH_CONCURRENCY) {
+    const batch = chunks.slice(index, index + NEED_ID_FETCH_CONCURRENCY);
+    const results = await Promise.all(
+      batch.map((chunk) =>
+        fetchRelayCandidatesWithCompletion(
+          runtime,
+          [chunk],
+          relayUrl,
+          timeoutMs,
+          'timeline:repair:negentropy:fetch'
+        )
+      )
+    );
+    const received = new Set<string>();
+    for (const result of results) {
+      if (!result.completed) completed = false;
+      for (const candidate of result.candidates) {
+        const id = getRawRelayEventId(candidate);
+        if (id === null || !wanted.has(id)) continue;
+        received.add(id);
+        candidates.push(candidate);
+      }
+    }
+    // The relay session reports CLOSED and its own EOSE timeout as a normal
+    // completion, so completion alone cannot detect a rejected or stalled
+    // REQ: judge each wave by whether every requested id actually arrived.
+    const waveIds = batch.flatMap((chunk) => (chunk.ids as string[] | undefined) ?? []);
+    if (waveIds.some((id) => !received.has(id))) completed = false;
+    // Stop after the first incomplete wave: the caller falls back to REQ, so a
+    // relay that rejects, stalls or withholds ids costs one wave, not one per wave.
+    if (!completed) break;
+  }
+
+  return { candidates, completed };
 }
 
 async function materializeRepairCandidates(
@@ -291,7 +394,10 @@ async function materializeRepairCandidates(
   repairedIds: string[];
   repairedEvents: StoredEvent[];
   materializationEmissions: ReconcileEmission[];
+  /** Ids of every candidate that passed validation, stored or not. */
+  validIds: Set<string>;
 }> {
+  const validIds = new Set<string>();
   const repairedIds: string[] = [];
   const repairedEvents: StoredEvent[] = [];
   const materializationEmissions: ReconcileEmission[] = [];
@@ -308,6 +414,7 @@ async function materializeRepairCandidates(
       continue;
     }
 
+    validIds.add(validation.event.id);
     if (!isAfterRepairSyncCursor(validation.event, cursor)) continue;
     const eventsDB = await runtime.getEventsDB();
     const materialized = await eventsDB.putWithReconcile(validation.event);
@@ -321,14 +428,16 @@ async function materializeRepairCandidates(
   return {
     repairedIds,
     repairedEvents,
-    materializationEmissions
+    materializationEmissions,
+    validIds
   };
 }
 
 async function fallbackRepairEventsFromRelay(
   runtime: RelayRepairRuntime,
   options: RelayRepairOptions,
-  capability: NegentropyTransportResult['capability']
+  capability: NegentropyTransportResult['capability'],
+  reason?: string
 ): Promise<RelayRepairResult> {
   const eventsDB = await runtime.getEventsDB();
   const cursorState = createRepairSyncCursorState({
@@ -356,10 +465,186 @@ async function fallbackRepairEventsFromRelay(
   return {
     strategy: 'fallback',
     capability,
+    ...(reason ? { reason } : {}),
     repairedIds: materialized.repairedIds,
     materializationEmissions: materialized.materializationEmissions,
     repairEmissions: reconcileReplayRepairSubjects(materialized.repairedIds, 'repaired-replay')
   };
+}
+
+interface NegentropyWindowFailure {
+  readonly ok: false;
+  readonly capability: NegentropyTransportResult['capability'];
+  readonly reason: string;
+}
+
+interface NegentropyWindowSuccess {
+  readonly ok: true;
+}
+
+interface NegentropyRepairAccumulator {
+  readonly needIds: Set<string>;
+  sessions: number;
+  blockedRetrySessions: number;
+  rounds: number;
+  haveCount: number;
+}
+
+function isBlockedNegentropyReason(reason: string | undefined): boolean {
+  return typeof reason === 'string' && reason.trim().toLowerCase().startsWith('blocked:');
+}
+
+/** No Nostr event predates the protocol (Nov 2020); use it as the effective floor. */
+const NOSTR_EPOCH_SECONDS = 1_604_188_800;
+/** Local items needed before their median is trusted as a split point. */
+const MIN_LOCAL_ITEMS_FOR_MEDIAN_SPLIT = 16;
+
+/**
+ * Split a blocked filter's time window in two for a narrowed retry.
+ * The split point is the median created_at of local items in the window when
+ * there are enough of them (the relay's distribution is usually similar),
+ * otherwise the midpoint of [max(since, Nostr epoch), until ?? now]. The lower
+ * half keeps the original `since` (possibly absent) and the upper half keeps
+ * the original `until` (possibly open), so no event falls outside both.
+ */
+function splitFilterWindow(
+  filter: RuntimeFilter,
+  localRefs: readonly NegentropyEventRef[]
+): [RuntimeFilter, RuntimeFilter] | null {
+  if (typeof filter.limit === 'number') return null;
+  const lower = Math.max(
+    typeof filter.since === 'number' ? filter.since : NOSTR_EPOCH_SECONDS,
+    NOSTR_EPOCH_SECONDS
+  );
+  const upper = typeof filter.until === 'number' ? filter.until : Math.floor(Date.now() / 1000);
+  if (upper <= lower) return null;
+
+  let middle = Math.floor((lower + upper) / 2);
+  const localTimes = filterNegentropyEventRefs(localRefs, [filter]).map((ref) => ref.created_at);
+  if (localTimes.length >= MIN_LOCAL_ITEMS_FOR_MEDIAN_SPLIT) {
+    const median = localTimes[Math.floor(localTimes.length / 2)] ?? middle;
+    if (median > lower && median < upper) middle = median;
+  }
+
+  return [
+    { ...filter, until: middle },
+    { ...filter, since: middle + 1 }
+  ];
+}
+
+async function reconcileNegentropyWindow(
+  session: Required<Pick<NegentropySessionRuntime, 'requestNegentropySync'>>,
+  options: RelayRepairOptions,
+  localRefs: readonly NegentropyEventRef[],
+  filter: RuntimeFilter,
+  depth: number,
+  accumulator: NegentropyRepairAccumulator
+): Promise<NegentropyWindowSuccess | NegentropyWindowFailure> {
+  const selectedLocal = filterNegentropyEventRefs(localRefs, [filter]);
+  const sessionNeedIds = new Set<string>();
+  let sessionHaveCount = 0;
+  let initialMessageHex: string;
+  let reconciler: NegentropyReconciler;
+  try {
+    reconciler = new NegentropyReconciler(selectedLocal, {
+      frameSizeLimit: options.frameSizeLimit
+    });
+    initialMessageHex = reconciler.initiate();
+  } catch (error) {
+    return {
+      ok: false,
+      capability: 'failed',
+      reason: `reconcile-error: ${error instanceof Error ? error.message : String(error)}`
+    };
+  }
+
+  const maxNeedIds = options.maxNeedIds ?? DEFAULT_MAX_NEED_IDS;
+  const applyMessage = (messageHex: string): string | null => {
+    const step = reconciler.reconcile(messageHex);
+    sessionHaveCount += step.haveIds.length;
+    for (const id of step.needIds) {
+      if (accumulator.needIds.has(id)) continue;
+      sessionNeedIds.add(id);
+    }
+    if (accumulator.needIds.size + sessionNeedIds.size > maxNeedIds) {
+      throw new Error('negentropy need id limit exceeded');
+    }
+    return step.output;
+  };
+
+  accumulator.sessions += 1;
+  let transportResult: NegentropyTransportResult;
+  try {
+    transportResult = await session.requestNegentropySync({
+      relayUrl: options.relayUrl,
+      filter,
+      initialMessageHex,
+      timeoutMs: options.timeoutMs,
+      maxRounds: options.maxRounds,
+      onMessage: applyMessage
+    });
+  } catch (error) {
+    return {
+      ok: false,
+      capability: 'failed',
+      reason: error instanceof Error ? error.message : 'negentropy-error'
+    };
+  }
+
+  if (transportResult.capability !== 'supported') {
+    const reason = transportResult.reason ?? transportResult.capability;
+    const narrowed = isBlockedNegentropyReason(reason)
+      ? splitFilterWindow(filter, localRefs)
+      : null;
+    const maxDepth = options.maxBlockedSplitDepth ?? DEFAULT_MAX_BLOCKED_SPLIT_DEPTH;
+    const maxRetrySessions = options.maxBlockedRetrySessions ?? DEFAULT_MAX_BLOCKED_RETRY_SESSIONS;
+    if (
+      narrowed &&
+      depth < maxDepth &&
+      accumulator.blockedRetrySessions + narrowed.length <= maxRetrySessions
+    ) {
+      accumulator.blockedRetrySessions += narrowed.length;
+      for (const half of narrowed) {
+        const outcome = await reconcileNegentropyWindow(
+          session,
+          options,
+          localRefs,
+          half,
+          depth + 1,
+          accumulator
+        );
+        if (!outcome.ok) return outcome;
+      }
+      return { ok: true };
+    }
+    return { ok: false, capability: transportResult.capability, reason };
+  }
+
+  if (transportResult.rounds === undefined) {
+    // Transport without a multi-round driver: it handed back the first relay
+    // message only. Accept it when that message completes reconciliation.
+    if (!transportResult.messageHex) {
+      return { ok: false, capability: 'failed', reason: 'missing-negentropy-message' };
+    }
+    try {
+      if (applyMessage(transportResult.messageHex) !== null) {
+        return { ok: false, capability: 'failed', reason: 'negentropy-incomplete' };
+      }
+    } catch (error) {
+      return {
+        ok: false,
+        capability: 'failed',
+        reason: `reconcile-error: ${error instanceof Error ? error.message : String(error)}`
+      };
+    }
+    accumulator.rounds += 1;
+  } else {
+    accumulator.rounds += transportResult.rounds;
+  }
+
+  accumulator.haveCount += sessionHaveCount;
+  for (const id of sessionNeedIds) accumulator.needIds.add(id);
+  return { ok: true };
 }
 
 export async function repairEventsFromRelay(
@@ -369,14 +654,15 @@ export async function repairEventsFromRelay(
   const eventsDB = await runtime.getEventsDB();
 
   if (isNegentropyRelayUnsupported(runtime, options.relayUrl)) {
-    return fallbackRepairEventsFromRelay(runtime, options, 'unsupported');
+    return fallbackRepairEventsFromRelay(runtime, options, 'unsupported', 'cached-unsupported');
   }
 
   const session = (await runtime.getRelaySession()) as Partial<NegentropySessionRuntime>;
+  const requestNegentropySync = session.requestNegentropySync?.bind(session);
 
-  if (typeof session.requestNegentropySync !== 'function') {
+  if (typeof requestNegentropySync !== 'function') {
     cacheUnsupportedNegentropyRelay(runtime, options.relayUrl);
-    return fallbackRepairEventsFromRelay(runtime, options, 'unsupported');
+    return fallbackRepairEventsFromRelay(runtime, options, 'unsupported', 'missing-negentropy');
   }
 
   const cursorState = createRepairSyncCursorState({
@@ -387,67 +673,86 @@ export async function repairEventsFromRelay(
   const cursor = await loadRepairSyncCursor(eventsDB, cursorState);
   const filters = withRepairSyncCursorFilters(options.filters, cursor);
   const localRefs = await eventsDB.listNegentropyEventRefs();
-  const missingIds = new Set<string>();
+  const accumulator: NegentropyRepairAccumulator = {
+    needIds: new Set<string>(),
+    sessions: 0,
+    blockedRetrySessions: 0,
+    rounds: 0,
+    haveCount: 0
+  };
 
   for (const filter of filters) {
-    const selectedLocal = filterNegentropyEventRefs(localRefs, [filter]);
-
-    let transportResult: NegentropyTransportResult;
-    try {
-      transportResult = await session.requestNegentropySync({
-        relayUrl: options.relayUrl,
-        filter,
-        initialMessageHex: encodeNegentropyIdListMessage(selectedLocal),
-        timeoutMs: options.timeoutMs
-      });
-    } catch {
-      return fallbackRepairEventsFromRelay(runtime, options, 'failed');
-    }
-
-    if (transportResult.capability !== 'supported') {
-      if (transportResult.capability === 'unsupported') {
+    const outcome = await reconcileNegentropyWindow(
+      { requestNegentropySync },
+      options,
+      localRefs,
+      filter,
+      0,
+      accumulator
+    );
+    if (!outcome.ok) {
+      if (outcome.capability === 'unsupported') {
         cacheUnsupportedNegentropyRelay(runtime, options.relayUrl);
       }
-      return fallbackRepairEventsFromRelay(runtime, options, transportResult.capability);
-    }
-
-    if (!transportResult.messageHex) {
-      return fallbackRepairEventsFromRelay(runtime, options, 'failed');
-    }
-
-    let remoteIds: string[];
-    try {
-      remoteIds = decodeNegentropyIdListMessage(transportResult.messageHex);
-    } catch {
-      return fallbackRepairEventsFromRelay(runtime, options, 'failed');
-    }
-
-    const localIds = new Set(selectedLocal.map((event) => event.id));
-    for (const remoteId of remoteIds) {
-      if (!localIds.has(remoteId)) {
-        missingIds.add(remoteId);
-      }
+      return fallbackRepairEventsFromRelay(runtime, options, outcome.capability, outcome.reason);
     }
   }
 
-  const repairCandidates = await fetchRelayCandidateEventsFromRelay(
+  const fetched = await fetchNeedIdsFromRelay(
     runtime,
-    chunkIds([...missingIds]),
+    [...accumulator.needIds],
     options.relayUrl,
-    options.timeoutMs,
-    'timeline:repair:negentropy:fetch'
+    options.timeoutMs
   );
+  // Set difference already proved these ids are missing locally, so the
+  // cursor must not filter them out here (same-second events with a lower id).
   const materialized = await materializeRepairCandidates(
     runtime,
     options.relayUrl,
-    repairCandidates,
-    cursor
+    fetched.candidates,
+    null
   );
-  await advanceRepairSyncCursor(eventsDB, cursorState, materialized.repairedEvents);
+
+  if (!fetched.completed) {
+    // A chunk was rejected, closed, timed out or came back without every
+    // requested id: surface it and replay with REQ.
+    const fallback = await fallbackRepairEventsFromRelay(
+      runtime,
+      options,
+      'failed',
+      'need-fetch-incomplete'
+    );
+    const repairedIds = [...materialized.repairedIds, ...fallback.repairedIds];
+    return {
+      ...fallback,
+      repairedIds,
+      materializationEmissions: [
+        ...materialized.materializationEmissions,
+        ...fallback.materializationEmissions
+      ],
+      repairEmissions: [
+        ...reconcileNegentropyRepairSubjects(materialized.repairedIds),
+        ...fallback.repairEmissions
+      ]
+    };
+  }
+
+  // Every id arrived; advance only if each one was also a valid event, so an
+  // id served with a bad signature keeps the cursor where it is.
+  const allNeedIdsReceived = [...accumulator.needIds].every((id) => materialized.validIds.has(id));
+  if (allNeedIdsReceived) {
+    await advanceRepairSyncCursor(eventsDB, cursorState, materialized.repairedEvents);
+  }
 
   return {
     strategy: 'negentropy',
     capability: 'supported',
+    negentropy: {
+      sessions: accumulator.sessions,
+      rounds: accumulator.rounds,
+      haveCount: accumulator.haveCount,
+      needCount: accumulator.needIds.size
+    },
     repairedIds: materialized.repairedIds,
     materializationEmissions: materialized.materializationEmissions,
     repairEmissions: reconcileNegentropyRepairSubjects(materialized.repairedIds)

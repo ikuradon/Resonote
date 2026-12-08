@@ -221,6 +221,7 @@ describe('@auftakt/runtime relay repair contract', () => {
     ).resolves.toEqual({
       strategy: 'fallback',
       capability: 'unsupported',
+      reason: 'missing-negentropy',
       repairedIds: [missingEvent.id],
       materializationEmissions: [
         {
@@ -262,6 +263,7 @@ describe('@auftakt/runtime relay repair contract', () => {
     ).resolves.toEqual({
       strategy: 'fallback',
       capability: 'unsupported',
+      reason: 'unsupported: relay disabled negentropy',
       repairedIds: [missingEvent.id],
       materializationEmissions: [
         {
@@ -360,6 +362,7 @@ describe('@auftakt/runtime relay repair contract', () => {
     ).resolves.toEqual({
       strategy: 'fallback',
       capability: 'failed',
+      reason: 'reconcile-error: negentropy hex payload contains invalid byte',
       repairedIds: [missingEvent.id],
       materializationEmissions: [
         {
@@ -402,6 +405,7 @@ describe('@auftakt/runtime relay repair contract', () => {
     ).resolves.toEqual({
       strategy: 'fallback',
       capability: 'failed',
+      reason: 'timeout',
       repairedIds: [missingEvent.id],
       materializationEmissions: [
         {
@@ -469,12 +473,13 @@ describe('@auftakt/runtime relay repair contract', () => {
 
     await expect(
       repairEventsFromRelay(fixture.runtime, {
-        filters: [{ authors: ['pubkey-a'], kinds: [1] }],
+        filters: [{ kinds: [1] }],
         relayUrl: 'wss://relay.contract.test'
       })
     ).resolves.toEqual({
       strategy: 'negentropy',
       capability: 'supported',
+      negentropy: { sessions: 1, rounds: 1, haveCount: 0, needCount: 1 },
       repairedIds: [missingEvent.id],
       materializationEmissions: [
         {
@@ -530,6 +535,7 @@ describe('@auftakt/runtime relay repair contract', () => {
     ).resolves.toEqual({
       strategy: 'fallback',
       capability: 'unsupported',
+      reason: 'unsupported: relay disabled negentropy',
       repairedIds: [],
       materializationEmissions: [
         {
@@ -568,12 +574,13 @@ describe('@auftakt/runtime relay repair contract', () => {
 
     await expect(
       repairEventsFromRelay(fixture.runtime, {
-        filters: [{ authors: ['pubkey-a'], kinds: [1111, 5] }],
+        filters: [{ kinds: [1111, 5] }],
         relayUrl: 'wss://relay.contract.test'
       })
     ).resolves.toEqual({
       strategy: 'negentropy',
       capability: 'supported',
+      negentropy: { sessions: 1, rounds: 1, haveCount: 0, needCount: 1 },
       repairedIds: [deletionEvent.id],
       materializationEmissions: [
         {
@@ -624,12 +631,12 @@ describe('@auftakt/runtime relay repair contract', () => {
     expect(result.strategy).toBe('negentropy');
     expect(result.capability).toBe('supported');
     expect(result.repairedIds).toHaveLength(101);
-    expect(fixture.createdRequests).toHaveLength(1);
+    // One independent request (one REQ frame) per bounded chunk.
     expect(
-      fixture.createdRequests[0]?.emitted.map((filter) =>
-        Array.isArray(filter.ids) ? filter.ids.length : 0
+      fixture.createdRequests.map((request) =>
+        request.emitted.map((filter) => (Array.isArray(filter.ids) ? filter.ids.length : 0))
       )
-    ).toEqual([50, 50, 1]);
+    ).toEqual([[50], [50], [1]]);
     expect(fixture.materialized).toHaveLength(101);
   });
 
@@ -844,7 +851,7 @@ describe('@auftakt/runtime relay repair contract', () => {
   it('isolates app request identity from repair fallback and negentropy fetch identities', async () => {
     const local = makeEvent(hexId('ad'), { created_at: 720 });
     const missing = makeEvent(hexId('ae'), { created_at: 730 });
-    const filter = { authors: ['pubkey-a'], kinds: [1] };
+    const filter = { kinds: [1] };
     const fixture = await createRuntimeFixture({
       initialEvents: [local],
       negentropyResult: {

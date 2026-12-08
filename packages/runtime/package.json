@@ -8,7 +8,11 @@
   },
   "dependencies": {
     "@auftakt/core": "workspace:*",
+    "@noble/hashes": "^2.2.0",
     "nostr-typedef": "^0.13.0",
     "rxjs": "^7.8.2"
+  },
+  "devDependencies": {
+    "nostr-tools": "2.23.3"
   }
 }
