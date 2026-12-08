@@ -214,14 +214,21 @@ describe('RelayGateway verification planner', () => {
   }
 
   /** fetchByReq that serves the requested ids, recording each REQ's filters. */
-  function servingFetch(options: { rejectCall?: number; withhold?: string } = {}) {
+  function servingFetch(
+    options: { rejectCall?: number; withhold?: string; unasked?: string } = {}
+  ) {
     let call = 0;
     return vi.fn(async (filters: readonly Record<string, unknown>[]) => {
       const index = call++;
       if (index === options.rejectCall) throw new Error('CLOSED: rejected');
       return filters.flatMap((filter) =>
         Array.isArray(filter.ids)
-          ? (filter.ids as string[]).filter((id) => id !== options.withhold).map((id) => ({ id }))
+          ? [
+              ...(filter.ids as string[])
+                .filter((id) => id !== options.withhold)
+                .map((id) => ({ id })),
+              ...(options.unasked ? [{ id: options.unasked }] : [])
+            ]
           : [{ id: 'fallback-event' }]
       );
     });
@@ -249,6 +256,22 @@ describe('RelayGateway verification planner', () => {
     expect(
       new Set(result.candidates.map((candidate) => (candidate.event as { id: string }).id))
     ).toEqual(new Set(missing));
+  });
+
+  it('drops events for ids it did not ask for', async () => {
+    const refs = refsFor(10);
+    const gateway = createRelayGateway({
+      requestNegentropySync: loopingSync(refs),
+      fetchByReq: servingFetch({ unasked: 'f'.repeat(64) }),
+      listLocalRefs: vi.fn(async () => [])
+    });
+
+    const result = await gateway.verify([{ kinds: [1] }], { relayUrl: 'wss://relay.example' });
+
+    expect(result.strategy).toBe('negentropy');
+    const ids = result.candidates.map((candidate) => (candidate.event as { id: string }).id);
+    expect(ids).toHaveLength(10);
+    expect(ids).not.toContain('f'.repeat(64));
   });
 
   it('falls back to the original filter when an id chunk is rejected', async () => {

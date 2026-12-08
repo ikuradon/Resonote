@@ -60,6 +60,8 @@ function createFixture(options: {
   maxReqBytes?: number;
   /** Reject the id-fetch REQs whose index (0-based) is listed. */
   rejectIdFetchIndexes?: readonly number[];
+  /** Events the relay pushes on every id fetch although nobody asked for them. */
+  unaskedEvents?: StoredEvent[];
 }) {
   const reqFrames: Array<Array<Record<string, unknown>>> = [];
   let idFetchIndex = 0;
@@ -67,7 +69,8 @@ function createFixture(options: {
   const fetchedFilters: Array<Record<string, unknown>> = [];
   const stored = new Map<string, StoredEvent>();
   const cursors = new Map<string, OrderedEventCursor>();
-  const eventsById = new Map(options.relayEvents.map((event) => [event.id, event]));
+  // Looked up on every fetch so tests can add events between repairs.
+  const findRelayEvent = (id: string) => options.relayEvents.find((event) => event.id === id);
 
   const session = {
     async requestNegentropySync(request: SyncRequest): Promise<NegentropyTransportResult> {
@@ -110,18 +113,23 @@ function createFixture(options: {
               (options.maxReqBytes !== undefined && frameBytes > options.maxReqBytes) ||
               options.rejectIdFetchIndexes?.includes(index)
             ) {
-              observer.error?.(new Error('CLOSED: too many filters'));
+              // Like the real relay session: CLOSED (and its own EOSE timeout)
+              // surface as a normal completion with no events, not an error.
+              observer.complete?.();
               return;
             }
             for (const filter of req.filters) {
               const ids = Array.isArray(filter.ids) ? (filter.ids as string[]) : null;
               const events = ids
                 ? ids.flatMap((id) => {
-                    const event = eventsById.get(id);
+                    const event = findRelayEvent(id);
                     return event ? [event] : [];
                   })
                 : (options.fallbackEvents ?? []);
               for (const event of events) observer.next?.({ event });
+              if (ids) {
+                for (const event of options.unaskedEvents ?? []) observer.next?.({ event });
+              }
             }
             observer.complete?.();
           });
@@ -236,6 +244,11 @@ describe('@auftakt/runtime negentropy repair against a simulated relay', () => {
     }));
   }
 
+  /** Unsigned stand-ins that answer id fetches for synthetic refs (quarantined, not stored). */
+  function stubsFor(refs: readonly NegentropyEventRef[]): StoredEvent[] {
+    return refs.map((ref) => ({ id: ref.id }) as unknown as StoredEvent);
+  }
+
   /** A relay that blocks any window matching more than `max` of its records. */
   function blockOverCount(relayRefs: NegentropyEventRef[], max: number) {
     return (request: SyncRequest): NegentropyTransportResult | null =>
@@ -249,7 +262,7 @@ describe('@auftakt/runtime negentropy repair against a simulated relay', () => {
     const fixture = createFixture({
       localRefs: [],
       relayRefs,
-      relayEvents: [],
+      relayEvents: stubsFor(relayRefs),
       intercept: blockOverCount(relayRefs, 200)
     });
 
@@ -274,7 +287,7 @@ describe('@auftakt/runtime negentropy repair against a simulated relay', () => {
     const fixture = createFixture({
       localRefs: relayRefs.slice(0, 300),
       relayRefs,
-      relayEvents: [],
+      relayEvents: stubsFor(relayRefs),
       intercept: blockOverCount(relayRefs, 260)
     });
 
@@ -308,6 +321,33 @@ describe('@auftakt/runtime negentropy repair against a simulated relay', () => {
 
     expect(result).toMatchObject({ strategy: 'fallback', reason: 'blocked: too many records' });
     expect(fixture.syncRequests).toHaveLength(1);
+  });
+
+  it('applies the default retry session budget', async () => {
+    // Spread evenly since 2021 with a cap of 7: only depth-6 windows (~6 refs)
+    // fit, so without a budget repair would open a full tree of 127 sessions.
+    const start = 1_609_459_200;
+    const step = Math.floor((Math.floor(Date.now() / 1000) - start) / 400);
+    const relayRefs = recentRefs(400).map((ref, index) => ({
+      ...ref,
+      created_at: start + index * step
+    }));
+    const fixture = createFixture({
+      localRefs: [],
+      relayRefs,
+      relayEvents: [],
+      fallbackEvents: [],
+      intercept: blockOverCount(relayRefs, 7)
+    });
+
+    const result = await repairEventsFromRelay(fixture.runtime, {
+      relayUrl: RELAY_URL,
+      filters: [{ kinds: [1] }]
+    });
+
+    expect(result).toMatchObject({ strategy: 'fallback', capability: 'failed' });
+    // One initial session plus at most 12 narrowed retries.
+    expect(fixture.syncRequests.length).toBeLessThanOrEqual(13);
   });
 
   it('stops narrowing at the retry session budget', async () => {
@@ -497,7 +537,11 @@ describe('@auftakt/runtime negentropy repair against a simulated relay', () => {
     const fixture = createFixture({
       localRefs: [],
       relayRefs: [...many, ...MISSING_EVENTS],
-      relayEvents: MISSING_EVENTS,
+      // Unsigned stubs answer the synthetic ids (they are quarantined, not stored).
+      relayEvents: [
+        ...MISSING_EVENTS,
+        ...many.map((ref) => ({ id: ref.id }) as unknown as StoredEvent)
+      ],
       maxFiltersPerReq: 1,
       maxReqBytes: 4_000
     });
@@ -520,12 +564,32 @@ describe('@auftakt/runtime negentropy repair against a simulated relay', () => {
     expect(new Set(result.repairedIds)).toEqual(new Set(MISSING_EVENTS.map((event) => event.id)));
   });
 
-  it('does not advance the cursor when a needed id never arrives', async () => {
+  it('falls back without advancing the cursor when a needed id never arrives', async () => {
     const fixture = createFixture({
       localRefs: [],
       relayRefs: MISSING_EVENTS,
       // The relay advertises all ids but serves one fewer event.
-      relayEvents: MISSING_EVENTS.slice(1)
+      relayEvents: MISSING_EVENTS.slice(1),
+      fallbackEvents: []
+    });
+
+    const result = await repairEventsFromRelay(fixture.runtime, {
+      relayUrl: RELAY_URL,
+      filters: [{ kinds: [1] }]
+    });
+
+    expect(result).toMatchObject({ strategy: 'fallback', reason: 'need-fetch-incomplete' });
+    expect(result.repairedIds).toHaveLength(59);
+    expect(fixture.cursors.size).toBe(0);
+  });
+
+  it('ignores events the relay pushes for ids nobody asked for', async () => {
+    const unasked = signedEvent(9_999);
+    const fixture = createFixture({
+      localRefs: [],
+      relayRefs: MISSING_EVENTS,
+      relayEvents: MISSING_EVENTS,
+      unaskedEvents: [unasked]
     });
 
     const result = await repairEventsFromRelay(fixture.runtime, {
@@ -534,8 +598,38 @@ describe('@auftakt/runtime negentropy repair against a simulated relay', () => {
     });
 
     expect(result.strategy).toBe('negentropy');
-    expect(result.repairedIds).toHaveLength(59);
-    expect(fixture.cursors.size).toBe(0);
+    expect(result.repairedIds).toHaveLength(60);
+    expect(fixture.stored.has(unasked.id)).toBe(false);
+  });
+
+  it('stores a same-second event below the cursor id that negentropy proved missing', async () => {
+    const newest = MISSING_EVENTS[MISSING_EVENTS.length - 1] as StoredEvent;
+    // A later-arriving event in the cursor's second whose id sorts before the cursor id.
+    let sameSecond: StoredEvent | null = null;
+    for (let attempt = 0; sameSecond === null; attempt += 1) {
+      const candidate = finalizeEvent(
+        { kind: 1, tags: [], content: `late:${attempt}`, created_at: newest.created_at },
+        secret
+      ) as StoredEvent;
+      if (candidate.id < newest.id) sameSecond = candidate;
+    }
+    const relayEvents = [...MISSING_EVENTS];
+    const fixture = createFixture({ localRefs: [], relayRefs: relayEvents, relayEvents });
+
+    await repairEventsFromRelay(fixture.runtime, {
+      relayUrl: RELAY_URL,
+      filters: [{ kinds: [1] }]
+    });
+    expect(fixture.cursors.size).toBe(1);
+
+    relayEvents.push(sameSecond);
+    const second = await repairEventsFromRelay(fixture.runtime, {
+      relayUrl: RELAY_URL,
+      filters: [{ kinds: [1] }]
+    });
+
+    expect(second.strategy).toBe('negentropy');
+    expect(second.repairedIds).toEqual([sameSecond.id]);
   });
 
   it('falls back to REQ when the relay reports more need ids than the cap', async () => {

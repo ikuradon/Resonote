@@ -202,6 +202,7 @@ describe('@auftakt/runtime negentropy transport contract', () => {
     'rate limited: slow down',
     'ERROR: unknown message type COUNT',
     'could not parse command: REQ',
+    'bad msg: message too large',
     'welcome to the relay'
   ])('ignores the unrelated NOTICE "%s" and keeps the session alive', async (notice) => {
     FakeWebSocket.onSent = (socket, packet) => {

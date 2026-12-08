@@ -150,7 +150,7 @@ const NEGENTROPY_NOTICE_SUBJECT = /\bneg-(open|msg|close)\b|negentropy/;
 const NOTICE_REJECTION =
   /\b(unknown|unsupported|unrecognized|unrecognised|unhandled|disabled|not (supported|enabled|available))\b/;
 const GENERIC_COMMAND_REJECTION =
-  /could not parse command|bad msg|\b(unknown|unsupported|unrecognized|unrecognised|unhandled)\b[^.]*\b(cmd|command|message type|msg type|verb)\b/;
+  /could not parse command|\b(unknown|unsupported|unrecognized|unrecognised|unhandled)\b[^.]*\b(cmd|command|message type|msg type|verb)\b/;
 const OTHER_NOSTR_VERB = /\b(req|event|count|auth|close)\b/;
 
 /**

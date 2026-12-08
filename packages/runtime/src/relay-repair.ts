@@ -362,15 +362,23 @@ async function fetchNeedIdsFromRelay(
         )
       )
     );
+    const received = new Set<string>();
     for (const result of results) {
       if (!result.completed) completed = false;
       for (const candidate of result.candidates) {
         const id = getRawRelayEventId(candidate);
-        if (id !== null && wanted.has(id)) candidates.push(candidate);
+        if (id === null || !wanted.has(id)) continue;
+        received.add(id);
+        candidates.push(candidate);
       }
     }
+    // The relay session reports CLOSED and its own EOSE timeout as a normal
+    // completion, so completion alone cannot detect a rejected or stalled
+    // REQ: judge each wave by whether every requested id actually arrived.
+    const waveIds = batch.flatMap((chunk) => (chunk.ids as string[] | undefined) ?? []);
+    if (waveIds.some((id) => !received.has(id))) completed = false;
     // Stop after the first incomplete wave: the caller falls back to REQ, so a
-    // relay that rejects or stalls costs one timeout, not one per wave.
+    // relay that rejects, stalls or withholds ids costs one wave, not one per wave.
     if (!completed) break;
   }
 
@@ -706,7 +714,8 @@ export async function repairEventsFromRelay(
   );
 
   if (!fetched.completed) {
-    // A chunk was rejected, closed or timed out: surface it and replay with REQ.
+    // A chunk was rejected, closed, timed out or came back without every
+    // requested id: surface it and replay with REQ.
     const fallback = await fallbackRepairEventsFromRelay(
       runtime,
       options,
@@ -728,8 +737,8 @@ export async function repairEventsFromRelay(
     };
   }
 
-  // Advance only when every needed id arrived as a valid event. A relay that
-  // withholds an id it advertised keeps the cursor where it is.
+  // Every id arrived; advance only if each one was also a valid event, so an
+  // id served with a bad signature keeps the cursor where it is.
   const allNeedIdsReceived = [...accumulator.needIds].every((id) => materialized.validIds.has(id));
   if (allNeedIdsReceived) {
     await advanceRepairSyncCursor(eventsDB, cursorState, materialized.repairedEvents);

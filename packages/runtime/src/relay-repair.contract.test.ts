@@ -473,13 +473,13 @@ describe('@auftakt/runtime relay repair contract', () => {
 
     await expect(
       repairEventsFromRelay(fixture.runtime, {
-        filters: [{ authors: ['pubkey-a'], kinds: [1] }],
+        filters: [{ kinds: [1] }],
         relayUrl: 'wss://relay.contract.test'
       })
     ).resolves.toEqual({
       strategy: 'negentropy',
       capability: 'supported',
-      negentropy: { sessions: 1, rounds: 1, haveCount: 0, needCount: 2 },
+      negentropy: { sessions: 1, rounds: 1, haveCount: 0, needCount: 1 },
       repairedIds: [missingEvent.id],
       materializationEmissions: [
         {
@@ -574,13 +574,13 @@ describe('@auftakt/runtime relay repair contract', () => {
 
     await expect(
       repairEventsFromRelay(fixture.runtime, {
-        filters: [{ authors: ['pubkey-a'], kinds: [1111, 5] }],
+        filters: [{ kinds: [1111, 5] }],
         relayUrl: 'wss://relay.contract.test'
       })
     ).resolves.toEqual({
       strategy: 'negentropy',
       capability: 'supported',
-      negentropy: { sessions: 1, rounds: 1, haveCount: 0, needCount: 2 },
+      negentropy: { sessions: 1, rounds: 1, haveCount: 0, needCount: 1 },
       repairedIds: [deletionEvent.id],
       materializationEmissions: [
         {
@@ -851,7 +851,7 @@ describe('@auftakt/runtime relay repair contract', () => {
   it('isolates app request identity from repair fallback and negentropy fetch identities', async () => {
     const local = makeEvent(hexId('ad'), { created_at: 720 });
     const missing = makeEvent(hexId('ae'), { created_at: 730 });
-    const filter = { authors: ['pubkey-a'], kinds: [1] };
+    const filter = { kinds: [1] };
     const fixture = await createRuntimeFixture({
       initialEvents: [local],
       negentropyResult: {
