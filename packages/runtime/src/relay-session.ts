@@ -101,6 +101,8 @@ export interface NegentropyRequestOptions {
   readonly maxRounds?: number;
   /** Largest relay NEG-MSG payload accepted, in decoded bytes (hex length / 2). */
   readonly maxIncomingMessageBytes?: number;
+  /** Overall budget for the whole session, independent of the per-round timeout. */
+  readonly deadlineMs?: number;
 }
 
 const DEFAULT_NEGENTROPY_MAX_ROUNDS = 32;
@@ -124,8 +126,18 @@ function truncateRelayReason(reason: string): string {
     : reason;
 }
 
-/** NIP-01 machine-readable prefixes that mean "try again later", not "unsupported". */
-const TRANSIENT_NEGENTROPY_ERROR_PREFIXES = ['blocked:', 'closed:', 'rate-limited:', 'error:'];
+/**
+ * NIP-01 machine-readable prefixes that mean "not now", not "never":
+ * the relay understood the command, so negentropy must not be disabled.
+ */
+const TRANSIENT_NEGENTROPY_ERROR_PREFIXES = [
+  'blocked:',
+  'closed:',
+  'rate-limited:',
+  'error:',
+  'auth-required:',
+  'restricted:'
+];
 
 function classifyNegentropyRelayError(reason: string): NegentropyTransportResult['capability'] {
   const normalized = reason.trim().toLowerCase();
@@ -134,31 +146,39 @@ function classifyNegentropyRelayError(reason: string): NegentropyTransportResult
     : 'unsupported';
 }
 
+const NEGENTROPY_NOTICE_SUBJECT = /\bneg-(open|msg|close)\b|negentropy/;
+const NOTICE_REJECTION =
+  /\b(unknown|unsupported|unrecognized|unrecognised|unhandled|disabled|not (supported|enabled|available))\b/;
+const GENERIC_COMMAND_REJECTION =
+  /could not parse command|bad msg|\b(unknown|unsupported|unrecognized|unrecognised|unhandled)\b[^.]*\b(cmd|command|message type|msg type|verb)\b/;
+const OTHER_NOSTR_VERB = /\b(req|event|count|auth|close)\b/;
+
 /**
- * A NOTICE received while a negentropy session is open fails that session.
- * Only notices that clearly reject the command mark the relay unsupported.
+ * NOTICE carries no subscription id, so it fails a negentropy session only
+ * when it plausibly concerns that session:
+ * - it names negentropy / NEG-*: unsupported if it rejects the command,
+ *   otherwise a transient failure;
+ * - it is a generic "unknown/unparseable command" that names no other verb and
+ *   arrives before the relay answered NEG-OPEN at all: unsupported.
+ * Anything else (rate limits, announcements, errors about REQ/COUNT/...) is
+ * ignored and left to the round timeout. Returns null for "ignore".
  */
-function classifyNegentropyNotice(notice: string): NegentropyTransportResult['capability'] {
+function classifyNegentropyNotice(
+  notice: string,
+  awaitingFirstReply: boolean
+): NegentropyTransportResult['capability'] | null {
   const normalized = notice.toLowerCase();
-  if (normalized.length > MAX_NEGENTROPY_RELAY_REASON_LENGTH) return 'failed';
+  if (NEGENTROPY_NOTICE_SUBJECT.test(normalized)) {
+    return NOTICE_REJECTION.test(normalized) ? 'unsupported' : 'failed';
+  }
   if (
-    /negentropy[^.]*\b(disabled|not (supported|enabled|available)|unsupported)\b/.test(normalized)
+    awaitingFirstReply &&
+    GENERIC_COMMAND_REJECTION.test(normalized) &&
+    !OTHER_NOSTR_VERB.test(normalized)
   ) {
     return 'unsupported';
   }
-  if (
-    /\b(unknown|unsupported|unrecognized|unrecognised|unhandled)\b[^.]*\b(cmd|command|message|msg|verb|type)\b/.test(
-      normalized
-    )
-  ) {
-    return 'unsupported';
-  }
-  if (
-    /could not parse command|neg-open[^.]*\b(unknown|unsupported|not supported)\b/.test(normalized)
-  ) {
-    return 'unsupported';
-  }
-  return 'failed';
+  return null;
 }
 
 export interface CountRequestOptions {
@@ -1204,13 +1224,24 @@ class RelaySession implements RelaySessionApi {
     return new Promise<NegentropyTransportResult>((resolve) => {
       let settled = false;
       let rounds = 0;
+      let gotReply = false;
       let timeout: ReturnType<typeof setTimeout> | undefined;
+      const deadline =
+        options.deadlineMs === undefined
+          ? undefined
+          : setTimeout(() => {
+              finish({
+                capability: 'failed',
+                reason: 'deadline'
+              });
+            }, options.deadlineMs);
       const cleanup: Array<() => void> = [];
 
       const finish = (result: NegentropyTransportResult) => {
         if (settled) return;
         settled = true;
         clearTimeout(timeout);
+        clearTimeout(deadline);
         for (const stop of cleanup.splice(0)) stop();
         // Harmless after NEG-ERR/CLOSED and guarantees relay-side cleanup otherwise.
         void relay.send(['NEG-CLOSE', subId]).catch(() => {});
@@ -1228,6 +1259,7 @@ class RelaySession implements RelaySessionApi {
       };
 
       const handleNegentropyMessage = (messageHex: string) => {
+        gotReply = true;
         if (messageHex.length > maxIncomingHexLength) {
           finish({
             capability: 'failed',
@@ -1289,8 +1321,10 @@ class RelaySession implements RelaySessionApi {
           if (type === 'NOTICE') {
             const notice =
               typeof incomingSubId === 'string' ? truncateRelayReason(incomingSubId) : '';
+            const capability = classifyNegentropyNotice(notice, !gotReply);
+            if (capability === null) return;
             finish({
-              capability: classifyNegentropyNotice(notice),
+              capability,
               reason: `notice: ${notice}`
             });
             return;
