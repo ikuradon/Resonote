@@ -99,9 +99,17 @@ export interface NegentropyRequestOptions {
   readonly onMessage?: (messageHex: string) => string | null;
   /** Upper bound on relay messages processed by `onMessage`. */
   readonly maxRounds?: number;
+  /** Largest relay NEG-MSG payload accepted, in decoded bytes (hex length / 2). */
+  readonly maxIncomingMessageBytes?: number;
 }
 
 const DEFAULT_NEGENTROPY_MAX_ROUNDS = 32;
+/**
+ * Relays size their own frames (commonly 60-500 KB); 1 MiB leaves headroom
+ * while keeping a hostile relay from pushing arbitrarily large payloads
+ * through the decoder and into the need-id set.
+ */
+const DEFAULT_NEGENTROPY_MAX_INCOMING_MESSAGE_BYTES = 1_048_576;
 
 /**
  * Relay-supplied NOTICE / NEG-ERR text is untrusted and unbounded. It is
@@ -1181,6 +1189,8 @@ class RelaySession implements RelaySessionApi {
     const subId = createNegentropySubId();
     const roundTimeoutMs = options.timeoutMs ?? this.eoseTimeout;
     const maxRounds = options.maxRounds ?? DEFAULT_NEGENTROPY_MAX_ROUNDS;
+    const maxIncomingHexLength =
+      (options.maxIncomingMessageBytes ?? DEFAULT_NEGENTROPY_MAX_INCOMING_MESSAGE_BYTES) * 2;
 
     try {
       await relay.connect();
@@ -1218,6 +1228,14 @@ class RelaySession implements RelaySessionApi {
       };
 
       const handleNegentropyMessage = (messageHex: string) => {
+        if (messageHex.length > maxIncomingHexLength) {
+          finish({
+            capability: 'failed',
+            reason: 'message-too-large'
+          });
+          return;
+        }
+
         if (!options.onMessage) {
           finish({
             capability: 'supported',

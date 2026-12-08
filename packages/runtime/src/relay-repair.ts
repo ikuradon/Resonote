@@ -32,6 +32,8 @@ export interface RelayRepairOptions {
   readonly maxRounds?: number;
   /** How many times a `blocked:` window may be halved before falling back to REQ. */
   readonly maxBlockedSplitDepth?: number;
+  /** Cap on distinct need ids per repair; beyond it REQ replay is cheaper and bounded. */
+  readonly maxNeedIds?: number;
 }
 
 export interface NegentropyRepairStats {
@@ -138,6 +140,7 @@ function isNegentropyRelayUnsupported(runtime: object, relayUrl: string): boolea
  */
 const NEGENTROPY_FETCH_CHUNK_SIZE = 50;
 const DEFAULT_MAX_BLOCKED_SPLIT_DEPTH = 2;
+const DEFAULT_MAX_NEED_IDS = 10_000;
 
 function chunkIds(ids: readonly string[], size = NEGENTROPY_FETCH_CHUNK_SIZE): RuntimeFilter[] {
   const chunks: RuntimeFilter[] = [];
@@ -329,7 +332,10 @@ async function materializeRepairCandidates(
   repairedIds: string[];
   repairedEvents: StoredEvent[];
   materializationEmissions: ReconcileEmission[];
+  /** Ids of every candidate that passed validation, stored or not. */
+  validIds: Set<string>;
 }> {
+  const validIds = new Set<string>();
   const repairedIds: string[] = [];
   const repairedEvents: StoredEvent[] = [];
   const materializationEmissions: ReconcileEmission[] = [];
@@ -346,6 +352,7 @@ async function materializeRepairCandidates(
       continue;
     }
 
+    validIds.add(validation.event.id);
     if (!isAfterRepairSyncCursor(validation.event, cursor)) continue;
     const eventsDB = await runtime.getEventsDB();
     const materialized = await eventsDB.putWithReconcile(validation.event);
@@ -359,7 +366,8 @@ async function materializeRepairCandidates(
   return {
     repairedIds,
     repairedEvents,
-    materializationEmissions
+    materializationEmissions,
+    validIds
   };
 }
 
@@ -465,10 +473,17 @@ async function reconcileNegentropyWindow(
     };
   }
 
+  const maxNeedIds = options.maxNeedIds ?? DEFAULT_MAX_NEED_IDS;
   const applyMessage = (messageHex: string): string | null => {
     const step = reconciler.reconcile(messageHex);
     sessionHaveCount += step.haveIds.length;
-    for (const id of step.needIds) sessionNeedIds.add(id);
+    for (const id of step.needIds) {
+      if (accumulator.needIds.has(id)) continue;
+      sessionNeedIds.add(id);
+    }
+    if (accumulator.needIds.size + sessionNeedIds.size > maxNeedIds) {
+      throw new Error('negentropy need id limit exceeded');
+    }
     return step.output;
   };
 
@@ -602,9 +617,11 @@ export async function repairEventsFromRelay(
     fetched.candidates,
     cursor
   );
-  // Advance only when every needed id was requested to completion; a timed-out
-  // fetch would otherwise move the cursor past events that never arrived.
-  if (fetched.completed) {
+  // Advance only when the fetch completed and every needed id arrived as a valid event.
+  // A subscription can complete on an internal EOSE timeout or CLOSED, so
+  // completion alone would move the cursor past events that never arrived.
+  const allNeedIdsReceived = [...accumulator.needIds].every((id) => materialized.validIds.has(id));
+  if (fetched.completed && allNeedIdsReceived) {
     await advanceRepairSyncCursor(eventsDB, cursorState, materialized.repairedEvents);
   }
 

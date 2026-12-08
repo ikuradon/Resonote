@@ -12,6 +12,8 @@ export interface RelayGatewayNegentropyResult {
 
 /** Ids per REQ filter when fetching ids discovered by negentropy. */
 const GATEWAY_FETCH_CHUNK_SIZE = 50;
+/** Cap on distinct need ids; beyond it the bounded REQ fallback is used instead. */
+const GATEWAY_MAX_NEED_IDS = 10_000;
 
 export interface RelayGatewayCandidate {
   readonly event: unknown;
@@ -68,6 +70,9 @@ export function createRelayGateway(deps: {
       const applyMessage = (messageHex: string): string | null => {
         const step = reconciler.reconcile(messageHex);
         for (const id of step.needIds) needIds.add(id);
+        if (needIds.size > GATEWAY_MAX_NEED_IDS) {
+          throw new Error('negentropy need id limit exceeded');
+        }
         return step.output;
       };
 

@@ -333,4 +333,44 @@ describe('@auftakt/runtime negentropy repair against a simulated relay', () => {
     expect(result.strategy).toBe('negentropy');
     expect(fixture.cursors.size).toBe(0);
   });
+
+  it('does not advance the cursor when a needed id never arrives', async () => {
+    const fixture = createFixture({
+      localRefs: [],
+      relayRefs: MISSING_EVENTS,
+      // The relay advertises all ids but serves one fewer event.
+      relayEvents: MISSING_EVENTS.slice(1)
+    });
+
+    const result = await repairEventsFromRelay(fixture.runtime, {
+      relayUrl: RELAY_URL,
+      filters: [{ kinds: [1] }]
+    });
+
+    expect(result.strategy).toBe('negentropy');
+    expect(result.repairedIds).toHaveLength(59);
+    expect(fixture.cursors.size).toBe(0);
+  });
+
+  it('falls back to REQ when the relay reports more need ids than the cap', async () => {
+    const fixture = createFixture({
+      localRefs: [],
+      relayRefs: MISSING_EVENTS,
+      relayEvents: MISSING_EVENTS,
+      fallbackEvents: []
+    });
+
+    const result = await repairEventsFromRelay(fixture.runtime, {
+      relayUrl: RELAY_URL,
+      filters: [{ kinds: [1] }],
+      maxNeedIds: 10
+    });
+
+    expect(result).toMatchObject({
+      strategy: 'fallback',
+      capability: 'failed',
+      reason: 'negentropy need id limit exceeded'
+    });
+    expect(fetchedIds(fixture.fetchedFilters)).toEqual([]);
+  });
 });

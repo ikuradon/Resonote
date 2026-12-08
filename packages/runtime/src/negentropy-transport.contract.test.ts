@@ -234,6 +234,25 @@ describe('@auftakt/runtime negentropy transport contract', () => {
     closed.session.dispose();
   });
 
+  it('rejects relay messages larger than the incoming size cap', async () => {
+    let called = false;
+    const { session, socket, subId, resultPromise } = await openSession({
+      maxIncomingMessageBytes: 8,
+      onMessage: () => {
+        called = true;
+        return null;
+      }
+    });
+    socket.message(['NEG-MSG', subId, '61'.repeat(9)]);
+
+    await expect(resultPromise).resolves.toMatchObject({
+      capability: 'failed',
+      reason: 'message-too-large'
+    });
+    expect(called).toBe(false);
+    session.dispose();
+  });
+
   it('enforces the round cap', async () => {
     FakeWebSocket.onSent = (socket, packet) => {
       if (packet[0] === 'NEG-OPEN' || packet[0] === 'NEG-MSG') {
