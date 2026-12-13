@@ -1,3 +1,5 @@
+import { sanitizeUrl } from './url.js';
+
 /** Decode common HTML/XML entities. */
 function decodeEntities(text: string): string {
   return text
@@ -77,7 +79,7 @@ function escapeHtml(s: string): string {
 /**
  * Render Markdown to sanitized HTML for display.
  * Only supports: links, bold, italic, newlines.
- * Links are validated to block javascript: URLs.
+ * Only absolute http(s) URLs become links; anything else renders as plain text.
  */
 export function renderMarkdown(md: string): string {
   return (
@@ -91,8 +93,9 @@ export function renderMarkdown(md: string): string {
       .replace(/\[([^\]]+)\]\(([^)]+)\)/g, (_match, rawText: string, rawUrl: string) => {
         const url = unescapeHtmlEntities(rawUrl);
         const text = unescapeHtmlEntities(rawText);
-        return isSafeUrl(url)
-          ? `<a href="${escapeAttr(url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(text)}</a>`
+        const href = toLinkHref(url);
+        return href
+          ? `<a href="${href}" target="_blank" rel="noopener noreferrer">${escapeHtml(text)}</a>`
           : escapeHtml(text);
       })
       // Bold: **text**
@@ -106,12 +109,18 @@ export function renderMarkdown(md: string): string {
   );
 }
 
-/** Check if a URL is safe (not javascript:, data:, vbscript:) */
-function isSafeUrl(url: string): boolean {
-  const lower = url.trim().toLowerCase();
-  return (
-    !lower.startsWith('javascript:') && !lower.startsWith('data:') && !lower.startsWith('vbscript:')
-  );
+/**
+ * Build the href attribute value for an untrusted link URL.
+ * Returns undefined unless the WHATWG URL parser (the one the browser applies)
+ * sees an absolute http: or https: URL.
+ */
+function toLinkHref(url: string): string | undefined {
+  const safe = sanitizeUrl(url);
+  if (!safe) return undefined;
+  // Emit the canonical form so stripped tabs/newlines never reach the attribute.
+  // `*` is written as an entity so the later emphasis passes cannot see it
+  // and insert markup into the href.
+  return escapeAttr(new URL(safe).href).replace(/\*/g, '&#42;');
 }
 
 /** Escape a string for use in an HTML attribute */
