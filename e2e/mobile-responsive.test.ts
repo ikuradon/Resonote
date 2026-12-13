@@ -142,13 +142,13 @@ test.describe('Desktop layout', () => {
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.goto('/');
 
-    // No hamburger on desktop
-    await expect(page.locator('[data-testid="hamburger-menu-button"]')).toHaveCount(0);
-
-    // Full nav visible
+    // Full nav visible (also waits for the app to render)
     await expect(
       page.locator('button:has-text("Login with Nostr"), button:has-text("Nostrでログイン")')
     ).toBeVisible();
+
+    // No hamburger on desktop (it stays in the DOM, hidden by CSS)
+    await expect(page.locator('[data-testid="hamburger-menu-button"]')).toBeHidden();
   });
 });
 
