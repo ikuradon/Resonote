@@ -126,6 +126,14 @@ describe('AudioProvider', () => {
   });
 
   describe('openUrl', () => {
+    it.each(['javascript:alert(1)', 'java\tscript:alert(1)', 'data:text/html,x', '//evil.example'])(
+      'should return an empty string for a non-http(s) id %j',
+      (url) => {
+        const contentId = { platform: 'audio', type: 'track', id: toBase64url(url) };
+        expect(provider.openUrl(contentId)).toBe('');
+      }
+    );
+
     it('should return the decoded URL', () => {
       const url = 'https://example.com/episode.mp3';
       const contentId = { platform: 'audio', type: 'track', id: toBase64url(url) };
