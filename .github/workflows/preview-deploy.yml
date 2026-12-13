@@ -297,7 +297,7 @@ jobs:
           apiToken: ${{ secrets.CLOUDFLARE_PREVIEW_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_PREVIEW_ACCOUNT_ID || secrets.CLOUDFLARE_ACCOUNT_ID }}
           workingDirectory: preview-deploy-root
-          wranglerVersion: '4.88.0'
+          wranglerVersion: '4.173.1'
           command: pages deploy ${{ runner.temp }}/preview-site --no-bundle --project-name=${{ env.PAGES_PROJECT }} --branch=pr-${{ needs.resolve.outputs.pr }} --commit-hash=${{ needs.resolve.outputs.sha }} --commit-dirty=true
 
       - name: Undo deploy if the PR closed meanwhile

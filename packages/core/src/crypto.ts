@@ -182,7 +182,7 @@ export function nrelayEncode(input: { relay: string }): string {
 
 export function decodeNip19(value: string): Nip19Decoded | null {
   try {
-    const decoded = bech32.decodeToBytes(value as `${string}1${string}`);
+    const decoded = bech32.decodeToBytes(value as `${string}1${string}`, false);
     switch (decoded.prefix) {
       case 'npub':
         if (decoded.bytes.length !== 32) return null;
