@@ -206,6 +206,17 @@ describe('PodcastProvider', () => {
   });
 
   describe('openUrl', () => {
+    it.each(['javascript:alert(1)', 'java\tscript:alert(1)', 'data:text/html,x', '//evil.example'])(
+      'should return an empty string for a non-http(s) id %j',
+      (url) => {
+        const id = toBase64url(url);
+        expect(provider.openUrl({ platform: 'podcast', type: 'feed', id })).toBe('');
+        expect(provider.openUrl({ platform: 'podcast', type: 'episode', id: `${id}:${id}` })).toBe(
+          ''
+        );
+      }
+    );
+
     it('should return decoded feed URL for feed type', () => {
       const feedUrl = 'https://example.com/feed.rss';
       const contentId = { platform: 'podcast', type: 'feed', id: toBase64url(feedUrl) };

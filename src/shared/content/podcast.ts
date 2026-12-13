@@ -1,6 +1,7 @@
 // @public — Stable API for route/component/feature consumers
 import type { ContentId, ContentProvider } from '$shared/content/types.js';
 import { fromBase64url, toBase64url } from '$shared/content/url-utils.js';
+import { sanitizeUrl } from '$shared/utils/url.js';
 
 const FEED_EXTENSIONS = /\.(rss|xml|atom|json)$/i;
 const FEED_PATH_SEGMENTS = /\/(feed|rss|atom)(\/|$)/i;
@@ -209,12 +210,12 @@ export class PodcastProvider implements ContentProvider {
   }
 
   openUrl(contentId: ContentId): string {
-    if (contentId.type === 'episode') {
-      const colonIndex = contentId.id.indexOf(':');
-      const encodedFeed = contentId.id.slice(0, colonIndex);
-      return fromBase64url(encodedFeed) ?? '';
-    }
-    return fromBase64url(contentId.id) ?? '';
+    const encodedFeed =
+      contentId.type === 'episode'
+        ? contentId.id.slice(0, contentId.id.indexOf(':'))
+        : contentId.id;
+    // The id comes from the route or a relay event and is rendered as a link.
+    return sanitizeUrl(fromBase64url(encodedFeed) ?? '') ?? '';
   }
 }
 
