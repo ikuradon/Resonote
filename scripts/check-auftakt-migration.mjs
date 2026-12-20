@@ -52,6 +52,7 @@ const TRACKED_GUARD_EXCLUDED_SEGMENTS = [
   '/.svelte-kit/',
   '/build/',
   '/.wrangler/',
+  '/.cloudflare/',
   '/dist-extension/',
   'docs/superpowers/',
   '/node_modules/'

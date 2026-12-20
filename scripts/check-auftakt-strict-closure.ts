@@ -17,6 +17,7 @@ const IGNORED_PATH_PARTS = [
   '.codex/',
   '.svelte-kit/',
   '.wrangler/',
+  '.cloudflare/',
   'build/',
   'dist-extension/',
   'docs/archive/',

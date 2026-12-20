@@ -868,6 +868,7 @@ export default ts.config(
       'dist-extension/',
       '.svelte-kit/',
       '.wrangler/',
+      '.cloudflare/',
       '.omx/',
       '.worktrees/',
       '.claude/worktrees/',

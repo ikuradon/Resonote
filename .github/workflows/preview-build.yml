@@ -2,7 +2,7 @@
 #
 # Runs on `pull_request`: for fork PRs it gets a read-only token, no secrets
 # and a PR-scoped cache, exactly like normal CI. It builds the PR and uploads
-# the site as the `preview-site` artifact. Nothing is deployed from here:
+# the Worker Build Output as the `preview-worker` artifact. Nothing is deployed from here:
 #   - same-repo PRs: `Preview Deploy` (workflow_run) deploys automatically;
 #   - fork PRs: a maintainer approves one exact commit by running
 #     `Preview Deploy` manually (workflow_dispatch with pr_number + head_sha).
@@ -56,31 +56,35 @@ jobs:
       - run: pnpm install --frozen-lockfile
 
       - name: Build
+        # CLOUDFLARE_PREVIEW_BUILD makes the adapter write a Preview Build Output
+        # (buildContext.isPreview = true in .cloudflare/output/v1/config.json).
+        # Vite already bundles the Worker here (no secrets in this job), so the
+        # deploy job only uploads the pre-built output and never runs a bundler
+        # or the project's config on PR code.
         run: pnpm build
         env:
           VITE_PR_NUMBER: ${{ github.event.pull_request.number }}
+          CLOUDFLARE_PREVIEW_BUILD: 'true'
 
-      - name: Bundle _worker.js
-        # The adapter's _worker.js imports ../output and ../cloudflare-tmp,
-        # which are outside the upload directory. Bundle it here (no secrets
-        # in this job) so the deploy job can publish with --no-bundle and
-        # never runs a bundler on PR code.
+      - name: Stage Worker Build Output
+        # Copy to a non-hidden directory so artifact entries are v1/... and no
+        # path segment starts with "."; hidden files (the unused server
+        # .vite/manifest.json) are left out.
         run: |
           set -euo pipefail
-          COMPAT_DATE=$(sed -nE 's/^compatibility_date *= *"([^"]+)".*/\1/p' wrangler.toml)
-          mapfile -t COMPAT_FLAGS < <(sed -nE 's/^compatibility_flags *= *\[(.*)\].*/\1/p' wrangler.toml |
-            grep -oE '"[^"]+"' | tr -d '"')
-          pnpm exec wrangler pages functions build \
-            --build-output-directory .svelte-kit/cloudflare \
-            --outdir "$RUNNER_TEMP/preview-worker" \
-            --compatibility-date "$COMPAT_DATE" \
-            --compatibility-flags "${COMPAT_FLAGS[@]}"
-          mv "$RUNNER_TEMP/preview-worker/_worker.js" .svelte-kit/cloudflare/_worker.js
+          OUT="$RUNNER_TEMP/preview-worker"
+          rm -rf "$OUT"
+          mkdir -p "$OUT"
+          cp -R .cloudflare/output/v1 "$OUT/v1"
+          find "$OUT" -name '.*' -prune -exec rm -rf {} +
+          # Fail early if this is not a Preview Build Output.
+          jq -e '.buildContext.isPreview == true' "$OUT/v1/config.json" > /dev/null
+          echo "PREVIEW_WORKER_DIR=$OUT" >> "$GITHUB_ENV"
 
-      - name: Upload site
+      - name: Upload Worker Build Output
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: preview-site
-          path: .svelte-kit/cloudflare/
+          name: preview-worker
+          path: ${{ env.PREVIEW_WORKER_DIR }}/
           if-no-files-found: error
           retention-days: 7
