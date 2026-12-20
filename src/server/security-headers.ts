@@ -17,6 +17,15 @@ export const COMMON_HEADERS: Record<string, string> = {
  *   /cdn-cgi/rum (same-origin on proxied zones, covered by 'self') or to
  *   https://cloudflareinsights.com/cdn-cgi/rum otherwise. Listed explicitly even though
  *   connect-src `https:` already covers it, so the intent survives tightening connect-src.
+ * - frame-ancestors `chrome-extension: moz-extension:`: the browser extension side panel
+ *   (src/extension/sidepanel) iframes https://resonote.cc. Chromium and Firefox both
+ *   enforce frame-ancestors on extension parents. Firefox moz-extension origins are a
+ *   random UUID per install, so only the scheme-source can match. The Chrome extension has
+ *   no Web Store ID yet; pinning chrome-extension://<id> is a follow-up after the first
+ *   store publish. No 'self' and no http(s) sources: web pages must not frame the app.
+ *   It applies to all page responses because the side panel's SPA can navigate or reload
+ *   to any route. 'X-Frame-Options: DENY' stays for legacy user agents; modern browsers
+ *   ignore X-Frame-Options when frame-ancestors is present.
  */
 export const CSP_DIRECTIVES: readonly (readonly [name: string, sources: readonly string[]])[] = [
   ['default-src', ["'self'"]],
@@ -56,7 +65,7 @@ export const CSP_DIRECTIVES: readonly (readonly [name: string, sources: readonly
       'https://*.apple.com'
     ]
   ],
-  ['frame-ancestors', ["'none'"]]
+  ['frame-ancestors', ['chrome-extension:', 'moz-extension:']]
 ];
 
 export const CONTENT_SECURITY_POLICY = CSP_DIRECTIVES.map(([name, sources]) =>

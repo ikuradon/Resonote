@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { COMMON_HEADERS, CSP_DIRECTIVES, PAGE_HEADERS } from './security-headers.js';
 
-/** The exact CSP string (before adding the Cloudflare Web Analytics sources). */
+/** The exact CSP string (before the Cloudflare Web Analytics and extension frame-ancestors changes). */
 const BASE_CSP = [
   "default-src 'self'",
   "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://*.spotify.com https://*.spotifycdn.com https://*.youtube.com https://*.soundcloud.com https://*.vimeo.com https://*.spreaker.com https://*.mixcloud.com https://*.podbean.com",
@@ -25,15 +25,17 @@ function parseCsp(csp: string): Record<string, string[]> {
 }
 
 describe('security headers', () => {
-  it('emits the base CSP plus only the Cloudflare Web Analytics sources', () => {
+  it('emits the base CSP plus only the Cloudflare Web Analytics sources and extension frame-ancestors', () => {
     expect(PAGE_HEADERS['Content-Security-Policy']).toBe(
       BASE_CSP.replace(
         'https://*.podbean.com; style-src',
         'https://*.podbean.com https://static.cloudflareinsights.com; style-src'
-      ).replace(
-        "connect-src 'self' https: wss:",
-        "connect-src 'self' https: wss: https://cloudflareinsights.com"
       )
+        .replace(
+          "connect-src 'self' https: wss:",
+          "connect-src 'self' https: wss: https://cloudflareinsights.com"
+        )
+        .replace("frame-ancestors 'none'", 'frame-ancestors chrome-extension: moz-extension:')
     );
   });
 
@@ -75,14 +77,19 @@ describe('security headers', () => {
         'https://*.podbean.com',
         'https://*.apple.com'
       ],
-      'frame-ancestors': ["'none'"]
+      'frame-ancestors': ['chrome-extension:', 'moz-extension:']
     });
   });
 
-  it('forbids framing via both CSP and X-Frame-Options', () => {
-    expect(parseCsp(PAGE_HEADERS['Content-Security-Policy'])['frame-ancestors']).toEqual([
-      "'none'"
-    ]);
+  it('allows framing only by browser extensions', () => {
+    const sources = parseCsp(PAGE_HEADERS['Content-Security-Policy'])['frame-ancestors'];
+    expect(sources).toEqual(['chrome-extension:', 'moz-extension:']);
+    for (const source of sources) {
+      expect(source).not.toMatch(/^https?:|^\*$|'self'|'none'/);
+    }
+  });
+
+  it('keeps X-Frame-Options DENY for legacy user agents', () => {
     expect(PAGE_HEADERS['X-Frame-Options']).toBe('DENY');
   });
 
