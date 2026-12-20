@@ -1,6 +1,13 @@
 # Privileged half of the PR preview pipeline. Runs from the default branch
 # with the preview credential and never checks out, builds, bundles or runs
-# PR code: it only uploads a `Preview Build` artifact to Cloudflare Pages.
+# PR code: it only uploads a `Preview Build` artifact to Cloudflare. The
+# artifact name picks the target (exactly one must exist in the build run):
+#   - `preview-site`: Cloudflare Pages project `resonote-preview`, branch
+#     `pr-<N>` (job `deploy`, credential CLOUDFLARE_PREVIEW_API_TOKEN).
+#   - `preview-worker`: Workers Preview `pr-<N>` of the Worker
+#     `resonote-preview` (job `deploy-worker`, credential
+#     CLOUDFLARE_WORKERS_PREVIEW_API_TOKEN; skipped while that secret is not
+#     set). See that job for its checks.
 #
 #   - Same-repo PRs: automatic, via `workflow_run` after `Preview Build`.
 #   - Fork PRs: never automatic. A maintainer (only users with write access
@@ -14,7 +21,7 @@
 # PR number and SHA come only from the workflow_run payload, the dispatch
 # inputs and the GitHub API. The artifact is checked (zip listing, sizes,
 # types) before extraction and before any Cloudflare credential is in scope.
-# The credential is CLOUDFLARE_PREVIEW_API_TOKEN, never the production one.
+# The credentials are preview-only, never the production one.
 name: Preview Deploy
 
 on:
@@ -35,6 +42,10 @@ permissions: {}
 env:
   BUILD_WORKFLOW: .github/workflows/preview-build.yml
   PAGES_PROJECT: resonote-preview
+  # Workers path: the only Worker it deploys to, fixed here (never taken from
+  # the artifact), and the tools fetched from the default branch.
+  PREVIEW_WORKER: resonote-preview
+  TOOLS_SRC: .github/preview-deploy
 
 jobs:
   resolve:
@@ -54,6 +65,7 @@ jobs:
       pr: ${{ steps.resolve.outputs.pr }}
       sha: ${{ steps.resolve.outputs.sha }}
       run_id: ${{ steps.resolve.outputs.run_id }}
+      kind: ${{ steps.kind.outputs.kind }}
     steps:
       - name: Resolve PR, build run and approval
         id: resolve
@@ -153,10 +165,36 @@ jobs:
             echo "run_id=$RUN_ID"
           } >> "$GITHUB_OUTPUT"
 
+      - name: Pick the deploy path by artifact
+        # `preview-site`: Pages build (adapter-cloudflare 8). `preview-worker`:
+        # Workers Preview Build Output (adapter-cloudflare 10). Anything else,
+        # including both or neither, fails closed.
+        id: kind
+        if: steps.resolve.outputs.deploy == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ steps.resolve.outputs.run_id }}
+        run: |
+          set -euo pipefail
+          shopt -s inherit_errexit
+          [[ "$RUN_ID" =~ ^[1-9][0-9]*$ ]] || { echo "::error::Unexpected run ID"; exit 1; }
+          NAMES=$(gh api "repos/$REPO/actions/runs/$RUN_ID/artifacts?per_page=100" \
+            --jq '[.artifacts[] | select(.expired | not) | .name
+                   | select(. == "preview-site" or . == "preview-worker")] | sort | join(",")')
+          case "$NAMES" in
+            preview-site) echo "kind=pages" >> "$GITHUB_OUTPUT" ;;
+            preview-worker) echo "kind=worker" >> "$GITHUB_OUTPUT" ;;
+            *)
+              echo "::error::Run $RUN_ID must have exactly one preview-site or preview-worker artifact (found: ${NAMES:-none})"
+              exit 1
+              ;;
+          esac
+
   deploy:
     name: Deploy Preview
     needs: resolve
-    if: needs.resolve.outputs.deploy == 'true'
+    if: needs.resolve.outputs.deploy == 'true' && needs.resolve.outputs.kind == 'pages'
     runs-on: ubuntu-latest
     permissions:
       actions: read
@@ -334,6 +372,268 @@ jobs:
         run: |
           set -euo pipefail
           PREVIEW_URL="https://pr-${PR_NUMBER}.resonote-preview.pages.dev"
+          SHORT_SHA="${HEAD_SHA::7}"
+          TIMESTAMP=$(date -u '+%Y-%m-%d %H:%M UTC')
+          BODY="<!-- preview-deploy -->
+          ## Preview Deploy
+
+          | | |
+          |---|---|
+          | **URL** | ${PREVIEW_URL} |
+          | **Commit** | \`${SHORT_SHA}\` |
+          | **Updated** | ${TIMESTAMP} |"
+
+          # Update existing comment or create new one
+          COMMENT_ID=$(gh api "repos/$REPO/issues/${PR_NUMBER}/comments" --paginate \
+            --jq '.[] | select((.user.login | startswith("github-actions")) and (.body | contains("<!-- preview-deploy -->"))) | .id' |
+            tail -n 1)
+
+          if [[ -n "$COMMENT_ID" ]]; then
+            gh api "repos/$REPO/issues/comments/$COMMENT_ID" -X PATCH -f body="$BODY" --silent
+          else
+            gh api "repos/$REPO/issues/${PR_NUMBER}/comments" -f body="$BODY" --silent
+          fi
+
+  # Workers Preview path. The artifact is a Preview Build Output
+  # (`.cloudflare/output/`, entries `v1/...`). PR code controls all of it,
+  # including the JSON config cf reads, so:
+  #   - Everything that runs here comes from the default branch: this file,
+  #     and .github/preview-deploy/ (validator, expected config, cf lockfile)
+  #     fetched by commit SHA through the API. No checkout.
+  #   - cf (pinned with integrity in package-lock.json) is installed with
+  #     --ignore-scripts and no Cloudflare credential in scope.
+  #   - The zip and its JSON are validated before any Cloudflare credential
+  #     is in scope, and the JSON is rewritten from the expected config on the
+  #     default branch: `config.json` = {"buildContext":{"isPreview":true}}
+  #     (no account ID or compliance region), `worker.config.json` = name
+  #     `resonote-preview`, compatibility date (checked), flags
+  #     ["nodejs_compat"], the pinned assets settings, env exactly the
+  #     ASSETS binding plus the two secret declarations (names only, values
+  #     come from the Preview base config of the Worker), the pinned partial
+  #     manifest. Any other key (routes, domains, triggers, other bindings,
+  #     vars, exports, tail consumers, observability, logpush, limits,
+  #     placement, unsafe, experimental, ...) fails the deploy.
+  #   - cf runs in a directory that holds only that Build Output, with a
+  #     fixed argv (`previews deploy --prebuilt --preview-name pr-<N>`, no
+  #     directory argument), so it neither builds nor loads project config;
+  #     CLOUDFLARE_CI_OVERRIDE_WORKER_NAME, CLOUDFLARE_ACCOUNT_ID and
+  #     CLOUDFLARE_COMPLIANCE_REGION pin the target on top of the rewrite.
+  # The Preview is annotated with the default branch's commit and ref (cf
+  # reads them from the CI environment), not the PR's.
+  deploy-worker:
+    name: Deploy Workers Preview
+    needs: resolve
+    if: needs.resolve.outputs.deploy == 'true' && needs.resolve.outputs.kind == 'worker'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+      deployments: write
+      pull-requests: write
+    concurrency:
+      group: preview-${{ needs.resolve.outputs.pr }}
+      cancel-in-progress: false
+    environment:
+      name: preview-pr-${{ needs.resolve.outputs.pr }}
+      url: ${{ steps.result.outputs.url }}
+    env:
+      PR_NUMBER: ${{ needs.resolve.outputs.pr }}
+      HEAD_SHA: ${{ needs.resolve.outputs.sha }}
+      REPO: ${{ github.repository }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Check deploy credentials
+        id: creds
+        env:
+          HAS_TOKEN: ${{ secrets.CLOUDFLARE_WORKERS_PREVIEW_API_TOKEN != '' }}
+          HAS_ACCOUNT: ${{ (secrets.CLOUDFLARE_PREVIEW_ACCOUNT_ID || secrets.CLOUDFLARE_ACCOUNT_ID) != '' }}
+        run: |
+          set -euo pipefail
+          [[ "$PR_NUMBER" =~ ^[1-9][0-9]{0,9}$ ]] || { echo "::error::Unexpected PR number"; exit 1; }
+          # Dependabot-triggered runs get no secrets, and Workers previews stay
+          # off until the owner adds the Workers preview token.
+          if [[ "$HAS_TOKEN" != true || "$HAS_ACCOUNT" != true ]]; then
+            echo "::notice::CLOUDFLARE_WORKERS_PREVIEW_API_TOKEN or the account ID is not available to this run; skipping deploy"
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "ok=true" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        if: steps.creds.outputs.ok == 'true'
+        with:
+          node-version: 24
+
+      - name: Install cf from the default branch (no Cloudflare credential in scope)
+        if: steps.creds.outputs.ok == 'true'
+        env:
+          DEFAULT_SHA: ${{ github.sha }}
+          NPM_CONFIG_IGNORE_SCRIPTS: 'true'
+        run: |
+          set -euo pipefail
+          shopt -s inherit_errexit
+          TOOLS="$RUNNER_TEMP/preview-tools"
+          mkdir "$TOOLS"
+          for f in package.json package-lock.json validate_build_output.py expected-preview-worker.json; do
+            gh api "repos/$REPO/contents/$TOOLS_SRC/$f?ref=$DEFAULT_SHA" \
+              -H 'Accept: application/vnd.github.raw' > "$TOOLS/$f"
+          done
+          cd "$TOOLS"
+          # Exactly the lockfile (versions and integrity hashes); no install
+          # scripts of any package run.
+          npm ci --ignore-scripts --no-audit --no-fund
+          WANT=$(jq -er '.dependencies.cf' package.json)
+          HAVE=$(jq -er '.version' node_modules/cf/package.json)
+          [[ "$HAVE" == "$WANT" ]] || { echo "::error::cf $HAVE installed, expected $WANT"; exit 1; }
+
+      - name: Fetch and validate artifact (no Cloudflare credential in scope)
+        if: steps.creds.outputs.ok == 'true'
+        env:
+          RUN_ID: ${{ needs.resolve.outputs.run_id }}
+        run: |
+          set -euo pipefail
+          shopt -s inherit_errexit
+          TOOLS="$RUNNER_TEMP/preview-tools"
+          ZIP="$RUNNER_TEMP/preview-worker.zip"
+          ART=$(gh api "repos/$REPO/actions/runs/$RUN_ID/artifacts?per_page=100" \
+            --jq '[.artifacts[] | select(.name == "preview-worker" and (.expired | not))] | if length == 1 then .[0] else empty end')
+          [[ -n "$ART" ]] || { echo "::error::Run $RUN_ID has no single preview-worker artifact"; exit 1; }
+          (( $(jq '.size_in_bytes' <<< "$ART") <= 100 * 1024 * 1024 )) || { echo "::error::Artifact too large"; exit 1; }
+          gh api "repos/$REPO/actions/artifacts/$(jq '.id' <<< "$ART")/zip" > "$ZIP"
+          # Checks the zip listing, validates and rewrites the JSON config,
+          # extracts into the empty deploy root and checks what is there.
+          python3 -I "$TOOLS/validate_build_output.py" "$ZIP" "$TOOLS/expected-preview-worker.json" \
+            "$RUNNER_TEMP/preview-deploy-root"
+
+      - name: Final check right before deploy
+        # After every wait (concurrency, runner, environment). Fails closed.
+        id: final
+        if: steps.creds.outputs.ok == 'true'
+        env:
+          CF_TOKEN: ${{ secrets.CLOUDFLARE_WORKERS_PREVIEW_API_TOKEN }}
+          CF_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_PREVIEW_ACCOUNT_ID || secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          shopt -s inherit_errexit
+          echo "ok=false" >> "$GITHUB_OUTPUT"
+          OK=$(gh api "repos/$REPO/pulls/$PR_NUMBER" |
+            jq -r --arg sha "$HEAD_SHA" '.state == "open" and .base.ref == "main" and .head.sha == $sha')
+          if [[ "$OK" != true ]]; then
+            echo "::notice::PR #$PR_NUMBER was closed, retargeted away from main or moved to a new commit; skipping deploy"
+            exit 0
+          fi
+          # The preview Worker must already exist (cf would otherwise create
+          # it): the owner creates it and its Preview base config secrets.
+          curl -sS --fail-with-body -H "Authorization: Bearer $CF_TOKEN" \
+            "https://api.cloudflare.com/client/v4/accounts/$CF_ACCOUNT_ID/workers/workers/$PREVIEW_WORKER" |
+            jq -e --arg w "$PREVIEW_WORKER" '.success == true and .result.name == $w' > /dev/null || {
+            echo "::error::Worker $PREVIEW_WORKER not found in the preview account"
+            exit 1
+          }
+          echo "ok=true" >> "$GITHUB_OUTPUT"
+
+      - name: Deploy Workers Preview
+        id: cf
+        if: steps.final.outputs.ok == 'true'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_WORKERS_PREVIEW_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_PREVIEW_ACCOUNT_ID || secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_COMPLIANCE_REGION: public
+          CLOUDFLARE_CI_OVERRIDE_WORKER_NAME: ${{ env.PREVIEW_WORKER }}
+          CF_SEND_TELEMETRY: 'false'
+          DO_NOT_TRACK: '1'
+          CI: 'true'
+          # cf does not need the GitHub token.
+          GH_TOKEN: ''
+        run: |
+          set -euo pipefail
+          shopt -s inherit_errexit
+          [[ "$PR_NUMBER" =~ ^[1-9][0-9]{0,9}$ ]] || { echo "::error::Unexpected PR number"; exit 1; }
+          CF="$RUNNER_TEMP/preview-tools/node_modules/.bin/cf"
+          cd "$RUNNER_TEMP/preview-deploy-root"
+          # Nothing but the validated Build Output: no package.json,
+          # cloudflare.config.ts, .env or .dev.vars that cf could read, no
+          # symlinks.
+          EXTRA=$(find . -mindepth 1 ! -path ./.cloudflare ! -path ./.cloudflare/output \
+            ! -path ./.cloudflare/output/v1 ! -path './.cloudflare/output/v1/*' -print -quit)
+          [[ -z "$EXTRA" ]] || { echo "::error::Unexpected path in the deploy root"; exit 1; }
+          [[ -z "$(find . ! -type f ! -type d -print -quit)" ]] || { echo "::error::Special file in the deploy root"; exit 1; }
+          jq -e '. == {"buildContext": {"isPreview": true}}' .cloudflare/output/v1/config.json > /dev/null
+          jq -e --arg w "$PREVIEW_WORKER" '.name == $w' .cloudflare/output/v1/workers/default/worker.config.json > /dev/null
+          # Fixed argv: --prebuilt and no directory argument, so cf only reads
+          # the Build Output here (no build, no project config).
+          "$CF" previews deploy --prebuilt --preview-name "pr-$PR_NUMBER" \
+            < /dev/null > "$RUNNER_TEMP/cf-deploy.out"
+
+      - name: Read the Preview URL
+        id: result
+        if: steps.cf.outcome == 'success'
+        run: |
+          set -euo pipefail
+          python3 -I - "$RUNNER_TEMP/cf-deploy.out" "$PR_NUMBER" "$PREVIEW_WORKER" <<'PY' >> "$GITHUB_OUTPUT"
+          import json, re, sys
+          path, pr, worker = sys.argv[1:]
+          text = open(path, encoding='utf-8').read()
+          # stdout holds one or more JSON documents; use the one result of
+          # `cf previews deploy` (type "preview").
+          dec, pos, docs = json.JSONDecoder(), 0, []
+          while True:
+              while pos < len(text) and text[pos].isspace():
+                  pos += 1
+              if pos >= len(text):
+                  break
+              doc, pos = dec.raw_decode(text, pos)
+              docs.append(doc)
+          results = [d for d in docs if isinstance(d, dict) and d.get('type') == 'preview']
+          if len(results) != 1 or results[0].get('preview_name') != f'pr-{pr}':
+              sys.exit('::error::cf output has no single result for this Preview')
+          host = re.compile(rf'https://pr-{pr}-{re.escape(worker)}\.[a-z0-9][a-z0-9-]{{0,62}}\.workers\.dev/?')
+          urls = [u for u in results[0].get('preview_urls') or [] if isinstance(u, str) and host.fullmatch(u)]
+          if not urls:
+              sys.exit('::error::cf returned no Preview URL on the expected workers.dev host')
+          print(f'url={urls[0].rstrip("/")}')
+          PY
+
+      - name: Undo deploy if the PR closed meanwhile
+        # Cleanup is a separate sweep and may have run before this upload
+        # landed; any sweep that starts after the close sees it anyway. Also
+        # runs when the deploy step failed part-way.
+        id: post
+        if: ${{ !cancelled() && steps.final.outputs.ok == 'true' }}
+        env:
+          CF_TOKEN: ${{ secrets.CLOUDFLARE_WORKERS_PREVIEW_API_TOKEN }}
+          CF_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_PREVIEW_ACCOUNT_ID || secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          shopt -s inherit_errexit
+          # Separate assignment: an API failure stops here, never deletes.
+          STATE=$(gh api "repos/$REPO/pulls/$PR_NUMBER" --jq '.state')
+          if [[ "$STATE" == open ]]; then
+            echo "open=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "open=false" >> "$GITHUB_OUTPUT"
+          # Only what this job deploys: Preview pr-<N> of the preview Worker.
+          URL="https://api.cloudflare.com/client/v4/accounts/$CF_ACCOUNT_ID/workers/workers/$PREVIEW_WORKER/previews/pr-$PR_NUMBER"
+          CODE=$(curl -sS -o "$RUNNER_TEMP/preview.json" -w '%{http_code}' -H "Authorization: Bearer $CF_TOKEN" "$URL")
+          if [[ "$CODE" == 404 ]]; then
+            echo "::notice::PR #$PR_NUMBER closed during deploy; Preview pr-$PR_NUMBER does not exist"
+            exit 0
+          fi
+          [[ "$CODE" == 200 ]] || { echo "::error::Could not read Preview pr-$PR_NUMBER (HTTP $CODE)"; exit 1; }
+          PREVIEW_ID=$(jq -er --arg n "pr-$PR_NUMBER" 'select(.success == true and .result.name == $n) | .result.id' "$RUNNER_TEMP/preview.json")
+          [[ "$PREVIEW_ID" =~ ^[A-Za-z0-9-]+$ ]] || { echo "::error::Unexpected Preview ID"; exit 1; }
+          curl -sS --fail-with-body -X DELETE -H "Authorization: Bearer $CF_TOKEN" \
+            "https://api.cloudflare.com/client/v4/accounts/$CF_ACCOUNT_ID/workers/workers/$PREVIEW_WORKER/previews/$PREVIEW_ID" |
+            jq -e '.success == true' > /dev/null
+          echo "::notice::PR #$PR_NUMBER closed during deploy; deleted Preview pr-$PR_NUMBER"
+
+      - name: Comment preview URL
+        if: steps.post.outputs.open == 'true' && steps.result.outputs.url != ''
+        env:
+          PREVIEW_URL: ${{ steps.result.outputs.url }}
+        run: |
+          set -euo pipefail
           SHORT_SHA="${HEAD_SHA::7}"
           TIMESTAMP=$(date -u '+%Y-%m-%d %H:%M UTC')
           BODY="<!-- preview-deploy -->
