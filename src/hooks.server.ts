@@ -1,4 +1,5 @@
 import type { Handle } from '@sveltejs/kit/hooks';
+import { env, waitUntil } from 'cloudflare:workers';
 
 import { app } from '$server/api/app.js';
 
@@ -42,7 +43,13 @@ function setHeaders(response: Response, headers: Record<string, string>): void {
 
 export const handle: Handle = async ({ event, resolve }) => {
   if (event.url.pathname.startsWith('/api/')) {
-    const response = await app.fetch(event.request, event.platform?.env, event.platform?.context);
+    // adapter-cloudflare >= 8 no longer passes `event.platform`; bindings and
+    // waitUntil come from the `cloudflare:workers` module instead.
+    const response = await app.fetch(event.request, env, {
+      waitUntil,
+      passThroughOnException: () => {},
+      props: {}
+    });
     setHeaders(response, COMMON_HEADERS);
     return response;
   }

@@ -6,14 +6,8 @@ declare global {
     // interface Locals {}
     // interface PageData {}
     // interface PageState {}
-    interface Platform {
-      env: {
-        SYSTEM_NOSTR_PRIVKEY: string;
-        YOUTUBE_API_KEY?: string;
-        UNSAFE_ALLOW_PRIVATE_IPS?: string;
-      };
-      context: ExecutionContext;
-    }
+    // interface Platform {} — adapter-cloudflare >= 8 removed `event.platform`;
+    // use the `cloudflare:workers` module (see src/cloudflare-workers.d.ts).
   }
 }
 
