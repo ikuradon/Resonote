@@ -344,6 +344,10 @@ jobs:
 
       - name: Build
         run: pnpm build
+        env:
+          # Adds workersDev/previewUrls false and the resonote.cc custom domain
+          # (cloudflare.config.ts). Production only: never set it for staging.
+          DEPLOY_TARGET: production
 
       - name: Deploy to production (Worker resonote)
         run: |
