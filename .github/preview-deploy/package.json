@@ -1,0 +1,9 @@
+{
+  "name": "resonote-preview-deploy-tools",
+  "private": true,
+  "description": "Pinned cf CLI for the privileged Preview Deploy / Preview Cleanup jobs. Installed with `npm ci --ignore-scripts` from main's copy only.",
+  "license": "UNLICENSED",
+  "dependencies": {
+    "cf": "1.2.0"
+  }
+}
