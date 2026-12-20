@@ -10,6 +10,8 @@ interface PostMessageTarget {
 
 export interface ExtensionFrameListenerOptions {
   acceptOrigin?: (origin: string) => boolean;
+  /** Restrict accepted messages by sender window (`event.source`). */
+  acceptSource?: (source: MessageEventSource | null) => boolean;
 }
 
 export function onExtensionFrameMessage(
@@ -18,6 +20,7 @@ export function onExtensionFrameMessage(
 ): () => void {
   function handler(event: MessageEvent): void {
     if (options.acceptOrigin && !options.acceptOrigin(event.origin)) return;
+    if (options.acceptSource && !options.acceptSource(event.source)) return;
     if (!isExtensionFrameMessage(event.data)) return;
     callback(event.data, event.origin);
   }

@@ -23,6 +23,10 @@ export function detectExtension(): boolean {
   return document.documentElement.hasAttribute(EXT_ATTR);
 }
 
+function isFramedParentSource(source: MessageEventSource | null): boolean {
+  return window.parent !== window && source === window.parent;
+}
+
 export function initExtensionListener(): void {
   if (extensionListenerCleanup) return;
 
@@ -51,7 +55,12 @@ export function initExtensionListener(): void {
           break;
       }
     },
-    { acceptOrigin: isExtensionRuntimeOrigin }
+    {
+      acceptOrigin: isExtensionRuntimeOrigin,
+      // Only the embedding parent (the side panel) may drive the app; top-level pages
+      // and other windows are ignored.
+      acceptSource: isFramedParentSource
+    }
   );
 }
 

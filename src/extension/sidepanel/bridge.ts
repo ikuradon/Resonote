@@ -71,5 +71,8 @@ onExtensionFrameMessage(
         .catch((e) => console.warn('[resonote:ext] Message send failed:', e));
     }
   },
-  { acceptOrigin: (origin) => origin === RESONOTE_ORIGIN }
+  {
+    acceptOrigin: (origin) => origin === RESONOTE_ORIGIN,
+    acceptSource: (source) => source === frame.contentWindow
+  }
 );

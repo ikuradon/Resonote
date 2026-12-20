@@ -101,4 +101,36 @@ describe('extension-message-bridge', () => {
       'chrome-extension://abc'
     );
   });
+
+  describe('acceptSource', () => {
+    const data = { type: 'resonote:seek-request', position: 5 };
+
+    it('should accept only messages from the accepted source', () => {
+      const { dispatchMessage } = setupFakeWindow();
+      const parent = {};
+      const callback = vi.fn();
+      const cleanup = onExtensionFrameMessage(callback, {
+        acceptSource: (source) => source === (parent as MessageEventSource)
+      });
+
+      dispatchMessage({ origin: 'chrome-extension://abc', source: parent, data } as MessageEvent);
+      dispatchMessage({ origin: 'chrome-extension://abc', source: {}, data } as MessageEvent);
+      dispatchMessage({ origin: 'chrome-extension://abc', source: null, data } as MessageEvent);
+
+      cleanup();
+      expect(callback).toHaveBeenCalledTimes(1);
+    });
+
+    it('should not filter by source when acceptSource is omitted', () => {
+      const { dispatchMessage } = setupFakeWindow();
+      const callback = vi.fn();
+      const cleanup = onExtensionFrameMessage(callback);
+
+      dispatchMessage({ origin: 'chrome-extension://abc', source: {}, data } as MessageEvent);
+      dispatchMessage({ origin: 'chrome-extension://abc', source: null, data } as MessageEvent);
+
+      cleanup();
+      expect(callback).toHaveBeenCalledTimes(2);
+    });
+  });
 });

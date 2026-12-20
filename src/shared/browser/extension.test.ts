@@ -97,7 +97,40 @@ describe('extension.svelte.ts', () => {
       const { initExtensionListener } = await loadModule();
       initExtensionListener();
       const callOptions = onExtensionFrameMessageMock.mock.calls[0][1];
-      expect(callOptions).toEqual({ acceptOrigin: isExtensionRuntimeOriginMock });
+      expect(callOptions.acceptOrigin).toBe(isExtensionRuntimeOriginMock);
+    });
+
+    describe('acceptSource', () => {
+      async function getAcceptSource() {
+        const { initExtensionListener } = await loadModule();
+        initExtensionListener();
+        return onExtensionFrameMessageMock.mock.calls[0][1].acceptSource as (
+          source: unknown
+        ) => boolean;
+      }
+
+      it('accepts messages from window.parent while framed', async () => {
+        const parent = { postMessage: vi.fn() };
+        vi.stubGlobal('window', { parent });
+        const acceptSource = await getAcceptSource();
+        expect(acceptSource(parent)).toBe(true);
+      });
+
+      it('ignores a different source even if framed', async () => {
+        vi.stubGlobal('window', { parent: { postMessage: vi.fn() } });
+        const acceptSource = await getAcceptSource();
+        expect(acceptSource({ postMessage: vi.fn() })).toBe(false);
+        expect(acceptSource(null)).toBe(false);
+      });
+
+      it('ignores everything when not framed (top-level page)', async () => {
+        const self: { parent?: unknown } = {};
+        self.parent = self;
+        vi.stubGlobal('window', self);
+        const acceptSource = await getAcceptSource();
+        expect(acceptSource(self)).toBe(false);
+        expect(acceptSource({})).toBe(false);
+      });
     });
 
     it('is idempotent on double call', async () => {
