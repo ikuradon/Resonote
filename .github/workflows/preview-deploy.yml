@@ -6,8 +6,9 @@
 #     `pr-<N>` (job `deploy`, credential CLOUDFLARE_PREVIEW_API_TOKEN).
 #   - `preview-worker`: Workers Preview `pr-<N>` of the Worker
 #     `resonote-preview` (job `deploy-worker`, credential
-#     CLOUDFLARE_WORKERS_PREVIEW_API_TOKEN; skipped while that secret is not
-#     set). See that job for its checks.
+#     CLOUDFLARE_WORKERS_PREVIEW_API_TOKEN in the account
+#     CLOUDFLARE_WORKERS_PREVIEW_ACCOUNT_ID, never the production account;
+#     skipped while either secret is not set). See that job for its checks.
 #
 #   - Same-repo PRs: automatic, via `workflow_run` after `Preview Build`.
 #   - Fork PRs: never automatic. A maintainer (only users with write access
@@ -460,14 +461,16 @@ jobs:
         id: creds
         env:
           HAS_TOKEN: ${{ secrets.CLOUDFLARE_WORKERS_PREVIEW_API_TOKEN != '' }}
-          HAS_ACCOUNT: ${{ (secrets.CLOUDFLARE_PREVIEW_ACCOUNT_ID || secrets.CLOUDFLARE_ACCOUNT_ID) != '' }}
+          HAS_ACCOUNT: ${{ secrets.CLOUDFLARE_WORKERS_PREVIEW_ACCOUNT_ID != '' }}
         run: |
           set -euo pipefail
           [[ "$PR_NUMBER" =~ ^[1-9][0-9]{0,9}$ ]] || { echo "::error::Unexpected PR number"; exit 1; }
           # Dependabot-triggered runs get no secrets, and Workers previews stay
-          # off until the owner adds the Workers preview token.
+          # off until the owner adds the Workers preview token and account ID.
+          # No fallback to CLOUDFLARE_ACCOUNT_ID: previews live in their own
+          # Cloudflare account.
           if [[ "$HAS_TOKEN" != true || "$HAS_ACCOUNT" != true ]]; then
-            echo "::notice::CLOUDFLARE_WORKERS_PREVIEW_API_TOKEN or the account ID is not available to this run; skipping deploy"
+            echo "::notice::CLOUDFLARE_WORKERS_PREVIEW_API_TOKEN or CLOUDFLARE_WORKERS_PREVIEW_ACCOUNT_ID is not available to this run; skipping deploy"
             echo "ok=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -525,7 +528,7 @@ jobs:
         if: steps.creds.outputs.ok == 'true'
         env:
           CF_TOKEN: ${{ secrets.CLOUDFLARE_WORKERS_PREVIEW_API_TOKEN }}
-          CF_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_PREVIEW_ACCOUNT_ID || secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CF_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_WORKERS_PREVIEW_ACCOUNT_ID }}
         run: |
           set -euo pipefail
           shopt -s inherit_errexit
@@ -551,7 +554,7 @@ jobs:
         if: steps.final.outputs.ok == 'true'
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_WORKERS_PREVIEW_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_PREVIEW_ACCOUNT_ID || secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_WORKERS_PREVIEW_ACCOUNT_ID }}
           CLOUDFLARE_COMPLIANCE_REGION: public
           CLOUDFLARE_CI_OVERRIDE_WORKER_NAME: ${{ env.PREVIEW_WORKER }}
           CF_SEND_TELEMETRY: 'false'
@@ -628,7 +631,7 @@ jobs:
         if: ${{ !cancelled() && steps.final.outputs.ok == 'true' }}
         env:
           CF_TOKEN: ${{ secrets.CLOUDFLARE_WORKERS_PREVIEW_API_TOKEN }}
-          CF_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_PREVIEW_ACCOUNT_ID || secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CF_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_WORKERS_PREVIEW_ACCOUNT_ID }}
         run: |
           set -euo pipefail
           shopt -s inherit_errexit
