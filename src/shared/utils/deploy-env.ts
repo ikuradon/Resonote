@@ -5,8 +5,17 @@ export interface EnvBannerConfig {
   colorClass: string;
 }
 
+// Workers: Previews of the `resonote-preview` Worker are served at
+// `<preview>-resonote-preview.<subdomain>.workers.dev`.
+const WORKERS_PREVIEW_HOST = /^[a-z0-9-]+-resonote-preview\.[a-z0-9-]+\.workers\.dev$/;
+// Workers: the `resonote-staging` Worker is served at `resonote-staging.<subdomain>.workers.dev`.
+const WORKERS_STAGING_HOST = /^resonote-staging\.[a-z0-9-]+\.workers\.dev$/;
+
 /** Detect deploy environment from hostname. Exported for testing. */
 export function detectEnvFromHostname(hostname: string): DeployEnv {
+  if (WORKERS_PREVIEW_HOST.test(hostname)) return 'preview';
+  if (WORKERS_STAGING_HOST.test(hostname)) return 'staging';
+  // Cloudflare Pages (kept until the Workers cutover is complete)
   if (hostname.endsWith('.resonote-preview.pages.dev')) return 'preview';
   if (hostname === 'resonote.pages.dev' || hostname === 'staging.resonote.pages.dev')
     return 'staging';

@@ -268,6 +268,15 @@ jobs:
       - name: Validator unit tests
         run: python3 -I .github/preview-deploy/test_validate_build_output.py -v
 
+  # Deploys use `cf deploy --prebuilt`: it uploads the Build Output in .cloudflare/output
+  # (built in the step before, from this trusted push/tag checkout) without building again.
+  # cf comes from the exact-pinned devDependency in pnpm-lock.yaml (no npx cf@latest).
+  # CLOUDFLARE_CI_OVERRIDE_WORKER_NAME pins the target Worker regardless of the name in
+  # cloudflare.config.ts, and an empty CLOUDFLARE_ACCOUNT_ID fails the step before cf
+  # runs (cf would otherwise auto-select an account). --mode production makes cf refuse a
+  # Build Output from another mode (e.g. an e2e build). No --force: if the Worker has an
+  # active traffic split (gradual deployment) or conflicting remote changes, cf stops in CI
+  # instead of replacing them; resolve that in Cloudflare and re-run the job.
   deploy-staging:
     name: Deploy to Staging
     needs: [lint-and-check, audit, test, bundle-profile, e2e, build-extension]
@@ -297,14 +306,15 @@ jobs:
       - name: Build
         run: pnpm build
 
-      - name: Deploy to staging
-        uses: cloudflare/wrangler-action@953926a2e2182532811c01a25e53647d93bf07c0 # v4.1.3
-        with:
-          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          gitHubToken: ${{ secrets.GITHUB_TOKEN }}
-          command: pages deploy .svelte-kit/cloudflare --project-name=resonote --branch=staging
-          packageManager: pnpm
+      - name: Deploy to staging (Worker resonote-staging)
+        run: |
+          set -euo pipefail
+          test -n "$CLOUDFLARE_ACCOUNT_ID" || { echo "::error::CLOUDFLARE_ACCOUNT_ID is empty; refusing to let cf pick an account"; exit 1; }
+          pnpm exec cf deploy --prebuilt --mode production
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_CI_OVERRIDE_WORKER_NAME: resonote-staging
 
   deploy-production:
     name: Deploy to Production
@@ -335,18 +345,20 @@ jobs:
       - name: Build
         run: pnpm build
 
-      - name: Deploy to production
-        uses: cloudflare/wrangler-action@953926a2e2182532811c01a25e53647d93bf07c0 # v4.1.3
-        with:
-          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          gitHubToken: ${{ secrets.GITHUB_TOKEN }}
-          command: pages deploy .svelte-kit/cloudflare --project-name=resonote --branch=main
-          packageManager: pnpm
+      - name: Deploy to production (Worker resonote)
+        run: |
+          set -euo pipefail
+          test -n "$CLOUDFLARE_ACCOUNT_ID" || { echo "::error::CLOUDFLARE_ACCOUNT_ID is empty; refusing to let cf pick an account"; exit 1; }
+          pnpm exec cf deploy --prebuilt --mode production
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_CI_OVERRIDE_WORKER_NAME: resonote
 
   publish-extension:
     name: Publish Extension
     needs: [deploy-production]
+    # Runs only after deploy-production succeeded (needs without always()).
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     strategy:

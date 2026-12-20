@@ -1,16 +1,18 @@
 import { defineConfig } from '@playwright/test';
+import { writeFileSync } from 'node:fs';
 
 import { TEST_RELAYS } from './e2e/helpers/test-relays.js';
+import { TEST_NOSTR_PRIVKEY } from './e2e/helpers/test-system-key.js';
 
-// Test-only fixed key for signing NIP-B0 bookmarks in E2E tests.
-// This is NOT a real key — it is used only in the local test environment.
-// Override via TEST_NOSTR_PRIVKEY env var if needed.
-const DEFAULT_TEST_PRIVKEY = 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2';
-const envKey = process.env.TEST_NOSTR_PRIVKEY;
-if (envKey && !/^[0-9a-f]{64}$/i.test(envKey)) {
-  throw new Error('TEST_NOSTR_PRIVKEY must be a 64-character hex string');
-}
-const TEST_NOSTR_PRIVKEY = envKey ?? DEFAULT_TEST_PRIVKEY;
+// Worker bindings for `vite preview` of the E2E build (`vite build --mode e2e`).
+// The Cloudflare Vite plugin reads `.dev.vars.<build mode>` before `.dev.vars`, so this
+// gitignored, test-only file wins over a developer's own `.dev.vars`. Only secrets declared
+// in cloudflare.config.ts reach the Worker; UNSAFE_ALLOW_PRIVATE_IPS is declared for the
+// `e2e` mode only, so deployable builds can never carry it.
+writeFileSync(
+  '.dev.vars.e2e',
+  `SYSTEM_NOSTR_PRIVKEY=${TEST_NOSTR_PRIVKEY}\nUNSAFE_ALLOW_PRIVATE_IPS=1\n`
+);
 
 export default defineConfig({
   testDir: 'e2e',
@@ -26,7 +28,7 @@ export default defineConfig({
     trace: 'on-first-retry'
   },
   webServer: {
-    command: `VITE_DEFAULT_RELAYS='${JSON.stringify(TEST_RELAYS)}' pnpm run build:e2e && pnpm run preview:e2e --binding SYSTEM_NOSTR_PRIVKEY=${TEST_NOSTR_PRIVKEY} --binding UNSAFE_ALLOW_PRIVATE_IPS=1`,
+    command: `VITE_DEFAULT_RELAYS='${JSON.stringify(TEST_RELAYS)}' pnpm run build:e2e && pnpm run preview:e2e`,
     port: 4173,
     reuseExistingServer: !process.env.CI,
     timeout: 120_000

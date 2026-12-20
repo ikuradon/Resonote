@@ -55,6 +55,24 @@ describe('detectEnvFromHostname', () => {
     expect(detectEnvFromHostname('resonote.cc')).toBe('production');
   });
 
+  it('maps Previews of the resonote-preview Worker to preview', () => {
+    expect(detectEnvFromHostname('pr-42-resonote-preview.example.workers.dev')).toBe('preview');
+  });
+
+  it('maps the resonote-staging Worker to staging', () => {
+    expect(detectEnvFromHostname('resonote-staging.example.workers.dev')).toBe('staging');
+  });
+
+  it('maps the production Worker on workers.dev to production', () => {
+    expect(detectEnvFromHostname('resonote.example.workers.dev')).toBe('production');
+  });
+
+  it('does not treat lookalike workers.dev hosts as preview or staging', () => {
+    expect(detectEnvFromHostname('resonote-preview.example.workers.dev')).toBe('production');
+    expect(detectEnvFromHostname('pr-1-resonote-preview.workers.dev')).toBe('production');
+    expect(detectEnvFromHostname('x.resonote-staging.example.workers.dev')).toBe('production');
+  });
+
   it('maps localhost to production (DEV check is in getDeployEnv)', () => {
     expect(detectEnvFromHostname('localhost')).toBe('production');
   });

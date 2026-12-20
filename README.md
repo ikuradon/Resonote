@@ -88,43 +88,42 @@ pnpm install
 pnpm run dev
 ```
 
-Pages Functions (API) を使う場合:
+API (`/api/*`) は `pnpm run dev` のまま動く (Worker は `@cloudflare/vite-plugin` がローカル workerd で実行):
 
 ```bash
-# .dev.vars に SYSTEM_NOSTR_PRIVKEY を設定
-pnpm run dev:full
+# .dev.vars に SYSTEM_NOSTR_PRIVKEY を設定 (cloudflare.config.ts で宣言済みの secret だけが渡る)
+pnpm run dev
 ```
 
 ## コマンド
 
-| コマンド                           | 説明                                             |
-| ---------------------------------- | ------------------------------------------------ |
-| `pnpm run dev`                     | 開発サーバー起動 (http://localhost:5173)         |
-| `pnpm run dev:full`                | Vite + Cloudflare Pages Functions                |
-| `pnpm run build`                   | プロダクションビルド → `.svelte-kit/cloudflare/` |
-| `pnpm run preview`                 | ビルド結果のプレビュー                           |
-| `pnpm run check`                   | svelte-kit sync + 型チェック                     |
-| `pnpm run test:packages`           | package contract tests                           |
-| `pnpm run check:auftakt-migration` | Auftakt retirement proof / guard                 |
-| `pnpm test`                        | 単体テスト実行                                   |
-| `pnpm test:coverage`               | カバレッジ付きテスト                             |
-| `pnpm test:e2e`                    | Playwright E2E テスト                            |
-| `pnpm run lint`                    | ESLint                                           |
-| `pnpm run format`                  | Prettier フォーマット                            |
-| `pnpm run build:ext:chrome`        | Chrome 拡張機能ビルド → `dist-extension/`        |
-| `pnpm run build:ext:firefox`       | Firefox 拡張機能ビルド → `dist-extension/`       |
+| コマンド                           | 説明                                         |
+| ---------------------------------- | -------------------------------------------- |
+| `pnpm run dev`                     | 開発サーバー起動 (http://localhost:5173)     |
+| `pnpm run build`                   | プロダクションビルド → `.cloudflare/output/` |
+| `pnpm run preview`                 | ビルド結果のプレビュー (ローカル workerd)    |
+| `pnpm run check`                   | svelte-kit sync + 型チェック                 |
+| `pnpm run test:packages`           | package contract tests                       |
+| `pnpm run check:auftakt-migration` | Auftakt retirement proof / guard             |
+| `pnpm test`                        | 単体テスト実行                               |
+| `pnpm test:coverage`               | カバレッジ付きテスト                         |
+| `pnpm test:e2e`                    | Playwright E2E テスト                        |
+| `pnpm run lint`                    | ESLint                                       |
+| `pnpm run format`                  | Prettier フォーマット                        |
+| `pnpm run build:ext:chrome`        | Chrome 拡張機能ビルド → `dist-extension/`    |
+| `pnpm run build:ext:firefox`       | Firefox 拡張機能ビルド → `dist-extension/`   |
 
 ## 技術スタック
 
 - **フレームワーク**: SvelteKit (SPA モード, Svelte 5 runes)
-- **アダプタ**: @sveltejs/adapter-cloudflare (SSR + API via hooks.server.ts)
+- **アダプタ**: @sveltejs/adapter-cloudflare 10 (Cloudflare Workers, SSR + API via hooks.server.ts, 設定は `cloudflare.config.ts`)
 - **スタイリング**: Tailwind CSS v4 (`@tailwindcss/vite` plugin)
 - **Nostr ランタイム**: Auftakt runtime (`@auftakt/core` + `@auftakt/resonote` + `@auftakt/adapter-dexie`) — interop gateway 退役済み
 - **認証**: @konemono/nostr-login (`init()` + `nlAuth` DOM event)
 - **NIP ユーティリティ**: @auftakt/core codec/signing helpers
 - **テスト**: Vitest (単体) + Playwright (E2E)
 - **CI**: GitHub Actions (format → lint → check → structure → migration proof → package contracts → test → E2E → build-extension)
-- **ホスティング**: Cloudflare Pages
+- **ホスティング**: Cloudflare Workers へ移行中 (切り替え完了までは Cloudflare Pages)
 - **API**: Hono (`src/server/api/`, SvelteKit hooks.server.ts 経由)
 
 ## アーキテクチャ

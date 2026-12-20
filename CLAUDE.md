@@ -7,9 +7,8 @@ NIP-73 (External Content IDs) + NIP-22 (Comments, kind:1111) + NIP-25 (Reactions
 
 ```bash
 pnpm run dev          # dev server (http://localhost:5173)
-pnpm run dev:full     # Vite + Cloudflare Pages (.dev.vars 読み込み)
-pnpm run build        # production build → .svelte-kit/cloudflare/
-pnpm run preview      # preview production build
+pnpm run build        # production build → .cloudflare/output/ (Workers Build Output)
+pnpm run preview      # preview production build (vite preview = ローカル workerd で Worker 実行)
 pnpm run check        # svelte-kit sync + svelte-check
 pnpm run lint         # ESLint
 pnpm run format:check # Prettier format check
@@ -40,7 +39,7 @@ This matches the CI pipeline order. Do not skip any step.
 ## Tech Stack
 
 - **Framework**: SvelteKit 3 (SPA mode, Svelte 5 runes)。設定は `vite.config.ts` の `sveltekit({...})` に集約 (`svelte.config.js` は Kit 3 で廃止)
-- **Adapter**: @sveltejs/adapter-cloudflare 8.x (Cloudflare Pages, SSR + API via hooks.server.ts)
+- **Adapter**: @sveltejs/adapter-cloudflare 10.x (Cloudflare Workers + static assets, SSR + API via hooks.server.ts)。Worker 設定は `cloudflare.config.ts` (`cf/config`)
 - **API**: Hono (src/server/api/, SvelteKit hooks.server.ts 経由で `/api/` をハンドル)
 - **Styling**: Tailwind CSS v4 (`@tailwindcss/vite` plugin)
 - **Nostr**: Auftakt runtime (`@auftakt/core` + `@auftakt/resonote` + `@auftakt/adapter-dexie`) (verifier/signer/storage)
@@ -154,8 +153,9 @@ kind:10003 で外部コンテンツを `i` タグ (NIP-73 拡張) でブック�
 - `src/server/api/middleware/error-handler.ts`: エラーハンドリングミドルウェア
 - `src/server/lib/audio-metadata.ts`: ID3v2/Vorbis/FLAC メタデータパーサー
 - `src/server/lib/safe-fetch.ts`: SSRF 防御 — `safeFetch()` で全 server-side fetch を行う (リダイレクト各ホップで `assertSafeUrl()` 検証)
-- `src/hooks.server.ts`: SvelteKit hooks — `/api/` パスを Hono アプリにルーティング。bindings (`env`) と `waitUntil` は `cloudflare:workers` モジュールから取得 (adapter-cloudflare 8 以降 `event.platform` は渡されない)。型は `src/cloudflare-workers.d.ts`
-- 環境変数: `SYSTEM_NOSTR_PRIVKEY` (hex) — `.dev.vars` (ローカル) / `wrangler pages secret` (本番)
+- `src/hooks.server.ts`: SvelteKit hooks — `/api/` パスを Hono アプリにルーティング。bindings (`env`) と `waitUntil` は `cloudflare:workers` モジュールから取得 (adapter-cloudflare 8 以降 `event.platform` は渡されない)。型は `src/cloudflare-workers.d.ts` (最小定義。build 時に `.cloudflare/types/index.d.ts` が生成されるが、runtime 型全体を含み DOM lib と衝突するため使わない)
+- 環境変数: `SYSTEM_NOSTR_PRIVKEY` (hex, 必須) / `YOUTUBE_API_KEY` (アプリとしては任意だが、宣言済みなので deploy 先の各 Worker に secret として存在しないと `cf deploy` が失敗する。実キーが無ければ空でない placeholder でよい) — `cloudflare.config.ts` で `bindings.secret()` として宣言 (値は書かない)。値は `.dev.vars` (ローカル) / `wrangler secret put` または `cf` (Worker の secret)。宣言していない secret はローカルの Worker に渡らない
+- `UNSAFE_ALLOW_PRIVATE_IPS` は E2E 専用。`cloudflare.config.ts` で `mode === 'e2e'` のときだけ宣言し、値は `playwright.config.ts` が書く gitignore 済み `.dev.vars.e2e` から入る。deploy 可能な mode や Worker の secret には絶対に入れない
 
 ### Nostr Layer
 
@@ -263,10 +263,11 @@ Svelte 5 `$state` runes are used in owner modules, not in a central store direct
 
 ## Deployment
 
-- **Hosting**: Cloudflare Pages (wrangler CLI)
+- **Hosting**: Cloudflare Workers (static assets + Worker) へ移行中。ビルドは adapter-cloudflare 10 の Build Output (`.cloudflare/output/v1/`)。本番ドメインは切り替え完了まで Cloudflare Pages
 - **CI**: GitHub Actions (`ci.yml`) — lint-and-check + audit + test + e2e + build-extension (parallel) → deploy。Node.js 24
-- **Deploy trigger**: Push to `main` → staging, `v*` tag → production (`--branch=main` 必須、なしだと preview 扱い)
-- **Preview deploy**: `preview-deploy.yml` — PR ごとにプレビュー環境を自動デプロイ。内部 PR は自動、fork PR は `ok-to-test` ラベル付与で許可。`preview-cleanup.yml` で PR クローズ時に自動削除
+- **Deploy trigger**: Push to `main` → staging (Worker `resonote-staging`), `v*` tag → production (Worker `resonote`)。どちらも `pnpm build` 後に `pnpm exec cf deploy --prebuilt --mode production` (cf は exact pin の devDependency)。対象 Worker は `CLOUDFLARE_CI_OVERRIDE_WORKER_NAME` で固定し、`CLOUDFLARE_ACCOUNT_ID` が空なら cf を呼ぶ前に失敗させる (空だと cf がアカウントを自動選択しうるため)。`--force` は付けない: traffic split (gradual deployment) が有効、または dashboard 側で競合する変更があると CI では止まるので、Cloudflare 側で解消して job を re-run する。Worker は dashboard ではなく `wrangler secret put` で作ること。`publish-extension` は `deploy-production` 成功後のみ。`resonote.cc` の切り替えまではリリースしない: `v*` tag を手で打たないだけでなく、Bump Version の実行や `release/v*` PR のマージもしない (`release.yml` が tag を自動 push し production deploy が走るため。Worker にだけ deploy され、ドメインは Pages のまま)
+- **Preview deploy**: `preview-build.yml` が `CLOUDFLARE_PREVIEW_BUILD=true pnpm build` で Preview Build Output を作り `preview-worker` artifact (`v1/...`) として upload → `preview-deploy.yml` が deploy。内部 PR は自動。fork PR は自動では deploy されず、maintainer がレビューした head の完全な SHA を指定して main の workflow を手動実行する (`gh workflow run preview-deploy.yml -f pr_number=<N> -f head_sha=<40 桁 SHA>`)。`preview-cleanup.yml` で PR クローズ時に自動削除
+- **Secrets**: Worker ごとに `wrangler secret put <NAME> --name <worker>` (または `cf`) で設定。Pages の secret は引き継がれない。`cloudflare.config.ts` で宣言した `SYSTEM_NOSTR_PRIVKEY` と `YOUTUBE_API_KEY` は、deploy 先の各 Worker (staging / production) に両方とも最初の deploy 前から存在している必要がある (`YOUTUBE_API_KEY` は空でない placeholder 可)
 - **Branch protection**: main への直接 push 禁止 (GitHub Ruleset)。PR 経由のみ。CI (lint + test + e2e) パス必須
 
 ## Issue Tracking
@@ -277,27 +278,30 @@ Svelte 5 `$state` runes are used in owner modules, not in a central store direct
 ## Key Decisions
 
 - SPA mode (`ssr = false`, `prerender = false`) — Nostr requires client-side WebSocket
-- adapter-cloudflare handles client-side routing fallback
+- SPA fallback は Worker が担う: `cloudflare.config.ts` の `assets.notFoundHandling: 'none'` で未一致パスは Worker に来て、hooks.server.ts が shell に CSP を付ける (`single-page-application` にすると shell が asset から直接返り CSP が付かない)。`/api/*` は `runWorkerFirst`
 - `sveltekit({ files: { routes: 'src/web/routes', appTemplate: 'src/web/app.html' } })` (`vite.config.ts`) — Web/Extension directory separation
 - `noBanner: true` in nostr-login init — manual login UI via `launch()`
 - Auftakt verifier is mandatory
 - `resonote:seek` イベントの detail キーは `positionMs` (ミリ秒) に統一
 - ページ遷移時に `resetPlayer()` で再生状態をクリア
 - `import.meta.env.DEV` で開発時のみ表示する UI (DEV シークパネル等)
-- `.wrangler/` を ESLint ignore に追加 (ビルドキャッシュが lint エラーになるため)
+- `.wrangler/` / `.cloudflare/` を ESLint ignore に追加 (ビルドキャッシュ・生成物が lint エラーになるため)
 - 孤児リプライ（親が未取得/削除済み）はプレースホルダー (`PlaceholderComment`) で表示。状態遷移: loading → not-found/deleted。`fetchOrphanParent` は `fetchedParentIds` で dedup、`deletedIds` チェックで即時 deleted 判定、fetch 後の `deletedIds` 再チェックでレース対応
 
 ## Gotchas
 
-- `@sveltejs/adapter-cloudflare` は 8.x に固定。9.0.0 で Cloudflare Pages サポートが削除され (10.x は `cloudflare.config.ts` + Workers デプロイ前提)、本番は Pages (`wrangler pages deploy`) のため。上げるには Workers への移行が必要
+- `@sveltejs/adapter-cloudflare` は 10.x (Workers 前提。9.0.0 で Pages サポート削除)。依存の `@cloudflare/vite-plugin` 2.2.x / `@cloudflare/config` 1.3.x は stable を解決していることを lockfile で確認すること。`cf` CLI は exact pin (`cloudflare.config.ts` の `cf/config` と deploy で使用)
+- `cloudflare.config.ts` の bindings / compatibility flags / assets / mode を変えたら `.github/preview-deploy/expected-preview-worker.json` (preview-deploy の検証用期待値) も同じ PR で更新すること。ずれると PR preview の deploy は fail closed で止まる
+- `wrangler.toml` は廃止。Worker 名・compatibility date/flags・assets 設定は `cloudflare.config.ts` が正。Build Output の `worker.config.json` / `config.json` は adapter が生成する
+- `_headers` (プロジェクトルート) は adapter が Build Output の assets にコピーし、`/_app/*` (no-cache) と `/_app/immutable/*` (`! Cache-Control` + immutable) を自動追記する。`/_app/immutable/*` を `_headers` に手書きしないこと (二重定義になる)
 - `tsconfig.json` は `$app/tsconfig` (`node_modules/$app/tsconfig.json`、`svelte-kit sync` が生成) を extends し、`include`/`exclude` を自前で持つ。`.svelte-kit/tsconfig.json` は Kit 3 で生成されない。service worker (`src/service-worker.ts`) は exclude
 - `hooks.server.ts` の `resolve(event)` は immutable headers の Response を返すことがある → ヘッダーは `new Response(body, response)` のコピーに付与する (`withHeaders()`)
 - `vite.config.ts` の `dynamicCompileOptions` は `node_modules` に legacy mode を強制しないこと (Kit 3 の runtime component は runes 専用で build が落ちる)
 - Kit 3 で `$app/environment` → `$app/env`、`$service-worker` → `$app/manifest` + `$app/env` + `$app/paths`、`Handle` 型は `@sveltejs/kit/hooks`、`page.url` は `ReadonlyURL` (`new URL(page.url.href)` でコピー)
 
-- CSP テスト: `pnpm build && wrangler pages dev .svelte-kit/cloudflare --port 8788` + `cloudflared tunnel --url http://localhost:8788` で本番同等テスト可能 (localhost は CSP を無視しがち)
+- CSP テスト: `pnpm build && pnpm preview --port 8788` (`vite preview` がローカル workerd で Worker + assets + `_headers` を再現) + `cloudflared tunnel --url http://localhost:8788` で本番同等テスト可能 (localhost は CSP を無視しがち)
 - CSP `script-src` にはワイルドカードサブドメイン (`*.spotify.com` 等) を使用。プロバイダーが CDN サブドメインにリダイレクトするため個別指定は漏れやすい
-- CSP `script-src` の `'unsafe-eval'` は `@konemono/nostr-login` が内部で動的コード評価を使用するため必要。ライブラリが改善したら除去し、`pnpm build && wrangler pages dev` + cloudflared tunnel で CSP 動作を確認する
+- CSP `script-src` の `'unsafe-eval'` は `@konemono/nostr-login` が内部で動的コード評価を使用するため必要。ライブラリが改善したら除去し、`pnpm build && pnpm preview` + cloudflared tunnel で CSP 動作を確認する
 - CSP `style-src` の `'unsafe-inline'` は SvelteKit + Tailwind CSS v4 で実質必須
 - NIP-05 の `isUnsafeDomain()` は IPv6 アドレス (bracket-wrapped / colon-containing) を全拒否する。ブラウザ fetch で IPv6 ドメインの NIP-05 検証は実質不要なため意図的
 - SPA ナビゲーション時に iframe が先に DOM から消え、widget の cleanup (`destroy()`, `unbind()`) で `postMessage` が null に対して呼ばれる → `try-catch` で囲む
@@ -305,7 +309,7 @@ Svelte 5 `$state` runes are used in owner modules, not in a central store direct
 - `/_app/immutable/` のチャンクはコンテンツハッシュ付き → immutable キャッシュ設定済み。Resonote 側コード変更でもハッシュが変わりうる
 - 新しい embed プロバイダー追加時は `_headers` (プロジェクトルート) の CSP `frame-src` / `script-src` も更新すること
 - Nostr イベント由来の画像 URL は `sanitizeUrl()` (`src/shared/utils/url.ts`) でスキーム検証すること
-- `pnpm dev` (`vite dev`) でも adapter-cloudflare 8 の platform proxy が `.dev.vars` を読み込むため `/api/*` はそのまま動く (`cloudflare:workers` の `env` に反映)。`pnpm dev:full` (wrangler pages dev 経由) は必須ではない
+- `pnpm dev` (`vite dev`) / `pnpm preview` (`vite preview`) は `@cloudflare/vite-plugin` が `cloudflare.config.ts` と `.dev.vars` (`.dev.vars.<mode>` 優先、無ければ `.env*` と process env) から bindings を作るため `/api/*` はそのまま動く。`vite preview` は build 時の mode (`config.json` の `buildContext.mode`) の `.dev.vars.<mode>` を読む
 - Spreaker `widgets.js` は SPA 再ナビゲーション時に再走査しない → script remove+re-add が必要
 - SoundCloud embed は permalink URL を受け付けない → oEmbed API で api.soundcloud.com URL に解決
 - Podbean `PB.Widget.Events.READY` は文字列リテラル (プロパティアクセスではない)
@@ -322,7 +326,7 @@ Svelte 5 `$state` runes are used in owner modules, not in a central store direct
 - `getFollows().follows` は `Set<string>` → `.length` ではなく `.size` を使う
 - `static/icon.svg` がマスター SVG。PNG は `rsvg-convert -w 512 -h 512 static/icon.svg -o static/icon-512.png` で再生成 (ImageMagick はグラデーション非対応)
 - `app.html` のスプラッシュ SVG は `icon.svg` の inline 埋め込み。アイコン変更時は両方更新すること
-- OGP の `og:url` / `og:image` は `resonote.cc` を使用 (prod ドメイン)。`resonote.pages.dev` は staging 扱い
+- OGP の `og:url` / `og:image` は `resonote.cc` を使用 (prod ドメイン)。`resonote.pages.dev` は staging 扱い (Workers 切り替え後の staging は `resonote-staging.<subdomain>.workers.dev`、PR preview は `resonote-preview` Worker の Preview。`deploy-env.ts` は切り替え完了まで Pages/Workers 両方のホスト名を判定する)
 - `cachedFetchById` は fetch 中に `invalidateFetchByIdCache` が呼ばれると `invalidatedDuringFetch` Set でキャッシュ書き込みをスキップする。新規キャッシュ利用コードを書く際はこのパターンを維持すること
 - `$effect` 内で `options.getComments()` 等のリアクティブ getter を呼ぶと二重追跡される → `untrack()` でラップして依存を限定する
 - Svelte 5 `{@const}` は `{#snippet}` / `{#if}` / `{#each}` 等のブロック直下にしか置けない。`<div>` 内に置くとコンパイルエラー

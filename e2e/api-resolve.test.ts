@@ -1,6 +1,8 @@
+import { getPublicKey, hexToBytes } from '@auftakt/core';
 import { expect, test } from '@playwright/test';
 
 import { type MockServer, startMockServer } from './helpers/mock-server.js';
+import { TEST_NOSTR_PRIVKEY } from './helpers/test-system-key.js';
 
 let mock: MockServer;
 
@@ -20,6 +22,17 @@ test.describe('API integration: /api/system/pubkey', () => {
     expect(data).toHaveProperty('pubkey');
     expect(typeof data.pubkey).toBe('string');
     expect(data.pubkey).toHaveLength(64);
+  });
+
+  test('should use the E2E SYSTEM_NOSTR_PRIVKEY binding from .dev.vars.e2e', async ({
+    request
+  }) => {
+    // playwright.config.ts writes the test key to `.dev.vars.e2e`; `vite preview` must pass it
+    // to the Worker as a secret binding.
+    const res = await request.get('/api/system/pubkey');
+    expect(res.ok()).toBe(true);
+    const data = await res.json();
+    expect(data.pubkey).toBe(getPublicKey(hexToBytes(TEST_NOSTR_PRIVKEY)));
   });
 });
 
