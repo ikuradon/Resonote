@@ -4,9 +4,20 @@ import { bindings, defineConfig } from 'cf/config';
 // Secrets are declared here without values. Values come from:
 // - local dev / preview: `.dev.vars` (`.dev.vars.<mode>` first), `.env*` or the process env
 // - deployed Workers: `wrangler secret put` / `cf` (never in this file)
+
+// Production-only routing, set by the deploy-production build step (DEPLOY_TARGET=production).
+// cf deploys `domains` in CI with override_existing_origin / override_existing_dns_record and
+// replaces the Worker's whole custom-domain set, so the list must name every hostname attached
+// to Worker `resonote`, and staging / preview builds must never get it.
+const productionRouting =
+  process.env.DEPLOY_TARGET === 'production'
+    ? { workersDev: false, previewUrls: false, domains: ['resonote.cc'] }
+    : {};
+
 export default defineConfig(({ mode }) => ({
   worker: {
     name: 'resonote',
+    ...productionRouting,
     compatibilityDate: '2026-03-28',
     compatibilityFlags: ['nodejs_compat'],
     assets: {
