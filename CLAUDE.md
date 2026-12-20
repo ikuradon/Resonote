@@ -87,7 +87,7 @@ This matches the CI pipeline order. Do not skip any step.
 
 ### Path Aliases
 
-`vite.config.ts` の `sveltekit({ alias })` で定義 (TS 側は `$app/tsconfig` に自動生成)。`vite.config.extension.ts` にも同じ alias を手動で定義している。Kit 3 では `alias` オプションと `$lib` は deprecated (build 時に `config_option_deprecated_alias` 警告) — 将来 `package.json#imports` (`#lib` 等) への移行が必要。
+`vite.config.ts` の `sveltekit({ alias })` で定義 (TS 側は `$app/tsconfig` に自動生成)。`vite.config.extension.ts` には同じ alias の一部 (`$shared`, `$features`, `$appcore`, `$extension`, `$lib`。`$server` は無し) を手動で定義している。Kit 3 では `alias` オプションと `$lib` は deprecated (build 時に `config_option_deprecated_alias` 警告) — 将来 `package.json#imports` (`#lib` 等) への移行が必要。
 
 - `$lib` — `src/lib` (presentation / component-local helpers only)
 - `$shared` — `src/shared` (public runtime boundary)
@@ -305,7 +305,7 @@ Svelte 5 `$state` runes are used in owner modules, not in a central store direct
 - `/_app/immutable/` のチャンクはコンテンツハッシュ付き → immutable キャッシュ設定済み。Resonote 側コード変更でもハッシュが変わりうる
 - 新しい embed プロバイダー追加時は `_headers` (プロジェクトルート) の CSP `frame-src` / `script-src` も更新すること
 - Nostr イベント由来の画像 URL は `sanitizeUrl()` (`src/shared/utils/url.ts`) でスキーム検証すること
-- `pnpm dev` では `.dev.vars` の環境変数が読み込まれない。API テスト時は `pnpm dev:full`
+- `pnpm dev` (`vite dev`) でも adapter-cloudflare 8 の platform proxy が `.dev.vars` を読み込むため `/api/*` はそのまま動く (`cloudflare:workers` の `env` に反映)。`pnpm dev:full` (wrangler pages dev 経由) は必須ではない
 - Spreaker `widgets.js` は SPA 再ナビゲーション時に再走査しない → script remove+re-add が必要
 - SoundCloud embed は permalink URL を受け付けない → oEmbed API で api.soundcloud.com URL に解決
 - Podbean `PB.Widget.Events.READY` は文字列リテラル (プロパティアクセスではない)
