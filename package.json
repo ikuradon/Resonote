@@ -72,7 +72,7 @@
     "globals": "^17.15.0",
     "nano-staged": "^1.0.2",
     "nostr-typedef": "^0.13.0",
-    "prettier": "~3.8.5",
+    "prettier": "~3.10.3",
     "prettier-plugin-svelte": "^3.5.2",
     "simple-git-hooks": "^2.14.0",
     "svelte": "5.61.1",
