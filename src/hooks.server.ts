@@ -1,4 +1,5 @@
-import type { Handle } from '@sveltejs/kit';
+import type { Handle } from '@sveltejs/kit/hooks';
+import { env, waitUntil } from 'cloudflare:workers';
 
 import { app } from '$server/api/app.js';
 
@@ -34,21 +35,31 @@ const PAGE_HEADERS: Record<string, string> = {
   'Permissions-Policy': 'camera=(), microphone=(), geolocation=()'
 };
 
-function setHeaders(response: Response, headers: Record<string, string>): void {
-  for (const [key, value] of Object.entries(headers)) {
-    response.headers.set(key, value);
+/**
+ * Returns a copy of `response` with `headers` applied. SvelteKit 3 may hand back
+ * responses whose headers are immutable, so never mutate the original in place.
+ */
+function withHeaders(response: Response, ...headerSets: Record<string, string>[]): Response {
+  const result = new Response(response.body, response);
+  for (const headers of headerSets) {
+    for (const [key, value] of Object.entries(headers)) {
+      result.headers.set(key, value);
+    }
   }
+  return result;
 }
 
 export const handle: Handle = async ({ event, resolve }) => {
   if (event.url.pathname.startsWith('/api/')) {
-    const response = await app.fetch(event.request, event.platform?.env, event.platform?.context);
-    setHeaders(response, COMMON_HEADERS);
-    return response;
+    // adapter-cloudflare >= 8 no longer passes `event.platform`; bindings and
+    // waitUntil come from the `cloudflare:workers` module instead.
+    const response = await app.fetch(event.request, env, {
+      waitUntil,
+      passThroughOnException: () => {},
+      props: {}
+    });
+    return withHeaders(response, COMMON_HEADERS);
   }
 
-  const response = await resolve(event);
-  setHeaders(response, COMMON_HEADERS);
-  setHeaders(response, PAGE_HEADERS);
-  return response;
+  return withHeaders(await resolve(event), COMMON_HEADERS, PAGE_HEADERS);
 };

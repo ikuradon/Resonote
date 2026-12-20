@@ -7,7 +7,7 @@
   let param = $derived(page.params.nip19 ?? '');
   const vm = createNip19RouteViewModel({
     getValue: () => param,
-    navigate: (path) => goto(path, { replaceState: true })
+    navigate: (path) => goto(path, { replace: true })
   });
 </script>
 

@@ -5,7 +5,9 @@
 
 declare const self: ServiceWorkerGlobalScope;
 
-import { files, version } from '$service-worker';
+import { version } from '$app/env';
+import { assets } from '$app/manifest';
+import { asset } from '$app/paths';
 
 const CACHE_NAME = `resonote-${version}`;
 
@@ -13,7 +15,7 @@ const CACHE_NAME = `resonote-${version}`;
 // Build assets (JS/CSS) include a 10MB emoji data chunk —
 // precaching all of them would download 10MB+ on first visit.
 // Instead, build assets are cached on-demand via the fetch handler.
-const STATIC_ASSETS = [...files];
+const STATIC_ASSETS = assets.map(({ path }) => asset(path));
 
 // Install: precache static files + SPA shell
 self.addEventListener('install', (event) => {

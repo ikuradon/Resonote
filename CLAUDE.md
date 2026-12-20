@@ -39,8 +39,8 @@ This matches the CI pipeline order. Do not skip any step.
 
 ## Tech Stack
 
-- **Framework**: SvelteKit (SPA mode, Svelte 5 runes)
-- **Adapter**: @sveltejs/adapter-cloudflare (SSR + API via hooks.server.ts)
+- **Framework**: SvelteKit 3 (SPA mode, Svelte 5 runes)。設定は `vite.config.ts` の `sveltekit({...})` に集約 (`svelte.config.js` は Kit 3 で廃止)
+- **Adapter**: @sveltejs/adapter-cloudflare 8.x (Cloudflare Pages, SSR + API via hooks.server.ts)
 - **API**: Hono (src/server/api/, SvelteKit hooks.server.ts 経由で `/api/` をハンドル)
 - **Styling**: Tailwind CSS v4 (`@tailwindcss/vite` plugin)
 - **Nostr**: Auftakt runtime (`@auftakt/core` + `@auftakt/resonote` + `@auftakt/adapter-dexie`) (verifier/signer/storage)
@@ -87,10 +87,13 @@ This matches the CI pipeline order. Do not skip any step.
 
 ### Path Aliases
 
+`vite.config.ts` の `sveltekit({ alias })` で定義 (TS 側は `$app/tsconfig` に自動生成)。`vite.config.extension.ts` には同じ alias の一部 (`$shared`, `$features`, `$appcore`, `$extension`, `$lib`。`$server` は無し) を手動で定義している。Kit 3 では `alias` オプションと `$lib` は deprecated (build 時に `config_option_deprecated_alias` 警告) — 将来 `package.json#imports` (`#lib` 等) への移行が必要。
+
 - `$lib` — `src/lib` (presentation / component-local helpers only)
 - `$shared` — `src/shared` (public runtime boundary)
 - `$features` — `src/features` (feature slices)
 - `$appcore` — `src/app` (bootstrap, session)
+- `$extension` — `src/extension` (browser extension)
 - `$server` — `src/server` (server-side API)
 
 ### Feature Slice Architecture
@@ -151,7 +154,7 @@ kind:10003 で外部コンテンツを `i` タグ (NIP-73 拡張) でブック�
 - `src/server/api/middleware/error-handler.ts`: エラーハンドリングミドルウェア
 - `src/server/lib/audio-metadata.ts`: ID3v2/Vorbis/FLAC メタデータパーサー
 - `src/server/lib/safe-fetch.ts`: SSRF 防御 — `safeFetch()` で全 server-side fetch を行う (リダイレクト各ホップで `assertSafeUrl()` 検証)
-- `src/hooks.server.ts`: SvelteKit hooks — `/api/` パスを Hono アプリにルーティング
+- `src/hooks.server.ts`: SvelteKit hooks — `/api/` パスを Hono アプリにルーティング。bindings (`env`) と `waitUntil` は `cloudflare:workers` モジュールから取得 (adapter-cloudflare 8 以降 `event.platform` は渡されない)。型は `src/cloudflare-workers.d.ts`
 - 環境変数: `SYSTEM_NOSTR_PRIVKEY` (hex) — `.dev.vars` (ローカル) / `wrangler pages secret` (本番)
 
 ### Nostr Layer
@@ -275,7 +278,7 @@ Svelte 5 `$state` runes are used in owner modules, not in a central store direct
 
 - SPA mode (`ssr = false`, `prerender = false`) — Nostr requires client-side WebSocket
 - adapter-cloudflare handles client-side routing fallback
-- `kit.files.routes = 'src/web/routes'`, `kit.files.appTemplate = 'src/web/app.html'` — Web/Extension directory separation
+- `sveltekit({ files: { routes: 'src/web/routes', appTemplate: 'src/web/app.html' } })` (`vite.config.ts`) — Web/Extension directory separation
 - `noBanner: true` in nostr-login init — manual login UI via `launch()`
 - Auftakt verifier is mandatory
 - `resonote:seek` イベントの detail キーは `positionMs` (ミリ秒) に統一
@@ -285,6 +288,12 @@ Svelte 5 `$state` runes are used in owner modules, not in a central store direct
 - 孤児リプライ（親が未取得/削除済み）はプレースホルダー (`PlaceholderComment`) で表示。状態遷移: loading → not-found/deleted。`fetchOrphanParent` は `fetchedParentIds` で dedup、`deletedIds` チェックで即時 deleted 判定、fetch 後の `deletedIds` 再チェックでレース対応
 
 ## Gotchas
+
+- `@sveltejs/adapter-cloudflare` は 8.x に固定。9.0.0 で Cloudflare Pages サポートが削除され (10.x は `cloudflare.config.ts` + Workers デプロイ前提)、本番は Pages (`wrangler pages deploy`) のため。上げるには Workers への移行が必要
+- `tsconfig.json` は `$app/tsconfig` (`node_modules/$app/tsconfig.json`、`svelte-kit sync` が生成) を extends し、`include`/`exclude` を自前で持つ。`.svelte-kit/tsconfig.json` は Kit 3 で生成されない。service worker (`src/service-worker.ts`) は exclude
+- `hooks.server.ts` の `resolve(event)` は immutable headers の Response を返すことがある → ヘッダーは `new Response(body, response)` のコピーに付与する (`withHeaders()`)
+- `vite.config.ts` の `dynamicCompileOptions` は `node_modules` に legacy mode を強制しないこと (Kit 3 の runtime component は runes 専用で build が落ちる)
+- Kit 3 で `$app/environment` → `$app/env`、`$service-worker` → `$app/manifest` + `$app/env` + `$app/paths`、`Handle` 型は `@sveltejs/kit/hooks`、`page.url` は `ReadonlyURL` (`new URL(page.url.href)` でコピー)
 
 - CSP テスト: `pnpm build && wrangler pages dev .svelte-kit/cloudflare --port 8788` + `cloudflared tunnel --url http://localhost:8788` で本番同等テスト可能 (localhost は CSP を無視しがち)
 - CSP `script-src` にはワイルドカードサブドメイン (`*.spotify.com` 等) を使用。プロバイダーが CDN サブドメインにリダイレクトするため個別指定は漏れやすい
@@ -296,7 +305,7 @@ Svelte 5 `$state` runes are used in owner modules, not in a central store direct
 - `/_app/immutable/` のチャンクはコンテンツハッシュ付き → immutable キャッシュ設定済み。Resonote 側コード変更でもハッシュが変わりうる
 - 新しい embed プロバイダー追加時は `_headers` (プロジェクトルート) の CSP `frame-src` / `script-src` も更新すること
 - Nostr イベント由来の画像 URL は `sanitizeUrl()` (`src/shared/utils/url.ts`) でスキーム検証すること
-- `pnpm dev` では `.dev.vars` の環境変数が読み込まれない。API テスト時は `pnpm dev:full`
+- `pnpm dev` (`vite dev`) でも adapter-cloudflare 8 の platform proxy が `.dev.vars` を読み込むため `/api/*` はそのまま動く (`cloudflare:workers` の `env` に反映)。`pnpm dev:full` (wrangler pages dev 経由) は必須ではない
 - Spreaker `widgets.js` は SPA 再ナビゲーション時に再走査しない → script remove+re-add が必要
 - SoundCloud embed は permalink URL を受け付けない → oEmbed API で api.soundcloud.com URL に解決
 - Podbean `PB.Widget.Events.READY` は文字列リテラル (プロパティアクセスではない)

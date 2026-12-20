@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { browser } from '$app/environment';
+  import { browser } from '$app/env';
   import { page } from '$app/state';
   import {
     deleteContentReaction,
@@ -105,7 +105,7 @@
 
   $effect(() => {
     if (!browser || !isFeed || !feedWarningKey) return;
-    const nextUrl = new URL(page.url);
+    const nextUrl = new URL(page.url.href);
     nextUrl.searchParams.delete('warning');
     history.replaceState(history.state, '', nextUrl);
   });
