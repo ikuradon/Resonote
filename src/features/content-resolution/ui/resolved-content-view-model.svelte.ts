@@ -148,7 +148,9 @@ export function createResolvedContentViewModel(
             void store?.addSubscription(sub);
           }
           if (result.resolvedPath) {
-            void replaceState(result.resolvedPath, {});
+            replaceState(result.resolvedPath, {}).catch((err: unknown) => {
+              log.error('replaceState to resolved path failed', err);
+            });
           }
         });
       })
