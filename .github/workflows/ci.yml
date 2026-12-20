@@ -6,12 +6,24 @@ on:
     tags: ['v*']
   pull_request:
     branches: [main]
+  # Manual production Worker deploy from main without a release (for example
+  # the smoke test of Worker `resonote` before the resonote.cc cutover). Runs
+  # the same jobs as a push; only deploy-production can deploy, and
+  # publish-extension stays tag-only. The input must be typed exactly.
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: Type "deploy resonote" to deploy main to the production Worker (no extension publish)
+        required: true
+        type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # event_name keeps a manual dispatch on main from being cancelled by (or
+  # cancelling) a push run on main.
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -319,7 +331,11 @@ jobs:
   deploy-production:
     name: Deploy to Production
     needs: [lint-and-check, audit, test, bundle-profile, e2e, build-extension]
-    if: startsWith(github.ref, 'refs/tags/v')
+    # v* tag (release), or a manual dispatch on main with the exact confirmation.
+    if: >-
+      startsWith(github.ref, 'refs/tags/v') ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
+       inputs.confirm == 'deploy resonote')
     runs-on: ubuntu-latest
     permissions:
       contents: read
