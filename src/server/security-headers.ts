@@ -12,6 +12,11 @@ export const COMMON_HEADERS: Record<string, string> = {
  *   dynamic code evaluation internally. Remove when the library eliminates this usage.
  * - 'unsafe-inline' in script-src: Required for Svelte event handlers and inline scripts.
  * - 'unsafe-inline' in style-src: Required for Svelte scoped styles and Tailwind CSS v4.
+ * - static.cloudflareinsights.com in script-src and cloudflareinsights.com in connect-src:
+ *   Cloudflare Web Analytics auto-injects beacon.min.js into HTML, which reports to
+ *   /cdn-cgi/rum (same-origin on proxied zones, covered by 'self') or to
+ *   https://cloudflareinsights.com/cdn-cgi/rum otherwise. Listed explicitly even though
+ *   connect-src `https:` already covers it, so the intent survives tightening connect-src.
  */
 export const CSP_DIRECTIVES: readonly (readonly [name: string, sources: readonly string[]])[] = [
   ['default-src', ["'self'"]],
@@ -28,14 +33,15 @@ export const CSP_DIRECTIVES: readonly (readonly [name: string, sources: readonly
       'https://*.vimeo.com',
       'https://*.spreaker.com',
       'https://*.mixcloud.com',
-      'https://*.podbean.com'
+      'https://*.podbean.com',
+      'https://static.cloudflareinsights.com'
     ]
   ],
   ['style-src', ["'self'", "'unsafe-inline'", 'https://*.googleapis.com']],
   ['font-src', ["'self'", 'https://*.gstatic.com']],
   ['img-src', ["'self'", 'https:', 'data:']],
   ['media-src', ["'self'", 'https:']],
-  ['connect-src', ["'self'", 'https:', 'wss:']],
+  ['connect-src', ["'self'", 'https:', 'wss:', 'https://cloudflareinsights.com']],
   [
     'frame-src',
     [

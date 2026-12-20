@@ -2,8 +2,8 @@ import { describe, expect, it } from 'vitest';
 
 import { COMMON_HEADERS, CSP_DIRECTIVES, PAGE_HEADERS } from './security-headers.js';
 
-/** The exact CSP string emitted before the directive-list refactor. */
-const LEGACY_CSP = [
+/** The exact CSP string (before adding the Cloudflare Web Analytics sources). */
+const BASE_CSP = [
   "default-src 'self'",
   "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://*.spotify.com https://*.spotifycdn.com https://*.youtube.com https://*.soundcloud.com https://*.vimeo.com https://*.spreaker.com https://*.mixcloud.com https://*.podbean.com",
   "style-src 'self' 'unsafe-inline' https://*.googleapis.com",
@@ -25,8 +25,16 @@ function parseCsp(csp: string): Record<string, string[]> {
 }
 
 describe('security headers', () => {
-  it('emits the CSP byte-identical to the legacy string', () => {
-    expect(PAGE_HEADERS['Content-Security-Policy']).toBe(LEGACY_CSP);
+  it('emits the base CSP plus only the Cloudflare Web Analytics sources', () => {
+    expect(PAGE_HEADERS['Content-Security-Policy']).toBe(
+      BASE_CSP.replace(
+        'https://*.podbean.com; style-src',
+        'https://*.podbean.com https://static.cloudflareinsights.com; style-src'
+      ).replace(
+        "connect-src 'self' https: wss:",
+        "connect-src 'self' https: wss: https://cloudflareinsights.com"
+      )
+    );
   });
 
   it('has no duplicate directives', () => {
@@ -48,13 +56,14 @@ describe('security headers', () => {
         'https://*.vimeo.com',
         'https://*.spreaker.com',
         'https://*.mixcloud.com',
-        'https://*.podbean.com'
+        'https://*.podbean.com',
+        'https://static.cloudflareinsights.com'
       ],
       'style-src': ["'self'", "'unsafe-inline'", 'https://*.googleapis.com'],
       'font-src': ["'self'", 'https://*.gstatic.com'],
       'img-src': ["'self'", 'https:', 'data:'],
       'media-src': ["'self'", 'https:'],
-      'connect-src': ["'self'", 'https:', 'wss:'],
+      'connect-src': ["'self'", 'https:', 'wss:', 'https://cloudflareinsights.com'],
       'frame-src': [
         'https://*.spotify.com',
         'https://*.youtube.com',
@@ -79,7 +88,7 @@ describe('security headers', () => {
 
   it('sets the other page headers', () => {
     expect(PAGE_HEADERS).toEqual({
-      'Content-Security-Policy': LEGACY_CSP,
+      'Content-Security-Policy': PAGE_HEADERS['Content-Security-Policy'],
       'X-Frame-Options': 'DENY',
       'Referrer-Policy': 'strict-origin-when-cross-origin',
       'Permissions-Policy': 'camera=(), microphone=(), geolocation=()'
