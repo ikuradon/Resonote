@@ -167,14 +167,17 @@ jobs:
 
       - name: Pick the deploy path by artifact
         # `preview-site`: Pages build (adapter-cloudflare 8). `preview-worker`:
-        # Workers Preview Build Output (adapter-cloudflare 10). Anything else,
-        # including both or neither, fails closed.
+        # Workers Preview Build Output (adapter-cloudflare 10). Both: always
+        # fails. Neither (e.g. a run of a PR that was closed and reopened at
+        # the same head): fails while any preview token is configured; with no
+        # preview token at all it is a notice and nothing deploys, as before.
         id: kind
         if: steps.resolve.outputs.deploy == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           RUN_ID: ${{ steps.resolve.outputs.run_id }}
+          HAS_ANY_TOKEN: ${{ secrets.CLOUDFLARE_PREVIEW_API_TOKEN != '' || secrets.CLOUDFLARE_WORKERS_PREVIEW_API_TOKEN != '' }}
         run: |
           set -euo pipefail
           shopt -s inherit_errexit
@@ -185,8 +188,16 @@ jobs:
           case "$NAMES" in
             preview-site) echo "kind=pages" >> "$GITHUB_OUTPUT" ;;
             preview-worker) echo "kind=worker" >> "$GITHUB_OUTPUT" ;;
+            "")
+              if [[ "$HAS_ANY_TOKEN" == true ]]; then
+                echo "::error::Run $RUN_ID has no preview-site or preview-worker artifact"
+                exit 1
+              fi
+              echo "::notice::Run $RUN_ID has no preview artifact and no preview token is configured; nothing to deploy"
+              echo "kind=none" >> "$GITHUB_OUTPUT"
+              ;;
             *)
-              echo "::error::Run $RUN_ID must have exactly one preview-site or preview-worker artifact (found: ${NAMES:-none})"
+              echo "::error::Run $RUN_ID must have exactly one preview-site or preview-worker artifact (found: $NAMES)"
               exit 1
               ;;
           esac
@@ -434,7 +445,10 @@ jobs:
       group: preview-${{ needs.resolve.outputs.pr }}
       cancel-in-progress: false
     environment:
-      name: preview-pr-${{ needs.resolve.outputs.pr }}
+      # Separate from the Pages environment `preview-pr-<N>`: each
+      # provider's cleanup only touches its own GitHub state.
+      name: preview-workers-pr-${{ needs.resolve.outputs.pr }}
+      # Empty when the URL could not be read from cf's output.
       url: ${{ steps.result.outputs.url }}
     env:
       PR_NUMBER: ${{ needs.resolve.outputs.pr }}
@@ -566,32 +580,44 @@ jobs:
             < /dev/null > "$RUNNER_TEMP/cf-deploy.out"
 
       - name: Read the Preview URL
+        # Never fails: cf exited 0, so the Preview is deployed. If no result
+        # or no URL on the expected host is found, the URL output stays empty
+        # (no environment URL) and the comment points at this log. The host
+        # pattern is from the docs; S4 (first real Preview) must confirm it.
         id: result
         if: steps.cf.outcome == 'success'
         run: |
           set -euo pipefail
-          python3 -I - "$RUNNER_TEMP/cf-deploy.out" "$PR_NUMBER" "$PREVIEW_WORKER" <<'PY' >> "$GITHUB_OUTPUT"
+          python3 -I - "$RUNNER_TEMP/cf-deploy.out" "$PR_NUMBER" "$PREVIEW_WORKER" "$GITHUB_OUTPUT" <<'PY'
           import json, re, sys
-          path, pr, worker = sys.argv[1:]
-          text = open(path, encoding='utf-8').read()
-          # stdout holds one or more JSON documents; use the one result of
-          # `cf previews deploy` (type "preview").
-          dec, pos, docs = json.JSONDecoder(), 0, []
-          while True:
-              while pos < len(text) and text[pos].isspace():
-                  pos += 1
-              if pos >= len(text):
-                  break
-              doc, pos = dec.raw_decode(text, pos)
-              docs.append(doc)
-          results = [d for d in docs if isinstance(d, dict) and d.get('type') == 'preview']
-          if len(results) != 1 or results[0].get('preview_name') != f'pr-{pr}':
-              sys.exit('::error::cf output has no single result for this Preview')
-          host = re.compile(rf'https://pr-{pr}-{re.escape(worker)}\.[a-z0-9][a-z0-9-]{{0,62}}\.workers\.dev/?')
-          urls = [u for u in results[0].get('preview_urls') or [] if isinstance(u, str) and host.fullmatch(u)]
-          if not urls:
-              sys.exit('::error::cf returned no Preview URL on the expected workers.dev host')
-          print(f'url={urls[0].rstrip("/")}')
+          path, pr, worker, out = sys.argv[1:]
+          url = ''
+          try:
+              text = open(path, encoding='utf-8', errors='replace').read()
+              # stdout may hold several JSON documents and other text; decode
+              # every JSON object that starts a line, ignore the rest.
+              dec, docs = json.JSONDecoder(), []
+              for m in re.finditer(r'(?m)^\{', text):
+                  try:
+                      docs.append(dec.raw_decode(text, m.start())[0])
+                  except ValueError:
+                      pass
+              results = [d for d in docs if isinstance(d, dict) and d.get('type') == 'preview'
+                         and d.get('preview_name') == f'pr-{pr}']
+              host = re.compile(rf'https://pr-{pr}-{re.escape(worker)}\.[a-z0-9][a-z0-9-]{{0,62}}\.workers\.dev/?')
+              urls = [u for u in (results[-1].get('preview_urls') or []) if isinstance(u, str)] if results else []
+              print(f'cf result: {len(results)} Preview document(s), preview_urls={json.dumps(urls)[:500]}')
+              good = [u for u in urls if host.fullmatch(u)]
+              if good:
+                  url = good[0].rstrip('/')
+              elif not results:
+                  print('::warning::No Preview result in the cf output; the Preview URL is unknown')
+              else:
+                  print('::warning::No Preview URL on the expected workers.dev host in the cf output')
+          except Exception as e:
+              print(f'::warning::Could not read the cf output ({type(e).__name__})')
+          with open(out, 'a', encoding='utf-8') as f:
+              f.write(f'url={url}\n')
           PY
 
       - name: Undo deploy if the PR closed meanwhile
@@ -629,15 +655,20 @@ jobs:
           echo "::notice::PR #$PR_NUMBER closed during deploy; deleted Preview pr-$PR_NUMBER"
 
       - name: Comment preview URL
-        if: steps.post.outputs.open == 'true' && steps.result.outputs.url != ''
+        if: steps.post.outputs.open == 'true' && steps.cf.outcome == 'success'
         env:
           PREVIEW_URL: ${{ steps.result.outputs.url }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
+          MARKER='<!-- preview-deploy-workers -->'
           SHORT_SHA="${HEAD_SHA::7}"
           TIMESTAMP=$(date -u '+%Y-%m-%d %H:%M UTC')
-          BODY="<!-- preview-deploy -->
-          ## Preview Deploy
+          if [[ -z "$PREVIEW_URL" ]]; then
+            PREVIEW_URL="Deployed, but the URL could not be read from the cf output; see the [Actions log](${RUN_URL})"
+          fi
+          BODY="${MARKER}
+          ## Workers Preview
 
           | | |
           |---|---|
@@ -646,8 +677,9 @@ jobs:
           | **Updated** | ${TIMESTAMP} |"
 
           # Update existing comment or create new one
-          COMMENT_ID=$(gh api "repos/$REPO/issues/${PR_NUMBER}/comments" --paginate \
-            --jq '.[] | select((.user.login | startswith("github-actions")) and (.body | contains("<!-- preview-deploy -->"))) | .id' |
+          # shellcheck disable=SC2016 # jq variable, not shell
+          COMMENT_ID=$(gh api "repos/$REPO/issues/${PR_NUMBER}/comments" --paginate |
+            jq -r --arg m "$MARKER" '.[] | select((.user.login | startswith("github-actions")) and (.body | contains($m))) | .id' |
             tail -n 1)
 
           if [[ -n "$COMMENT_ID" ]]; then

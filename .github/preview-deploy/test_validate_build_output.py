@@ -9,9 +9,11 @@ JSON files as written, and the list of file paths. File contents are replaced
 by small placeholders.
 """
 
+import contextlib
 import copy
-import warnings
 import datetime
+import io
+import warnings
 import importlib.util
 import json
 import os
@@ -357,6 +359,54 @@ class ZipLayout(Case):
         with open(self.zip, 'wb') as f:
             f.write(b'not a zip')
         self.assertEqual(vbo.main(['x', self.zip, EXPECTED, self.root]), 1)
+
+    def patch_headers(self, field_local, field_central, value):
+        """Set a 2-byte field in every local and central directory header."""
+        with open(self.zip, 'rb') as f:
+            data = bytearray(f.read())
+        for sig, off in ((b'PK\x03\x04', field_local), (b'PK\x01\x02', field_central)):
+            pos = data.find(sig)
+            while pos != -1:
+                data[pos + off:pos + off + 2] = value.to_bytes(2, 'little')
+                pos = data.find(sig, pos + 4)
+        with open(self.zip, 'wb') as f:
+            f.write(data)
+
+    def assert_one_error_line(self):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = vbo.main(['x', self.zip, EXPECTED, self.root, TODAY.isoformat()])
+        self.assertEqual(code, 1)
+        lines = out.getvalue().splitlines()
+        self.assertEqual(len(lines), 1, out.getvalue())
+        self.assertTrue(lines[0].startswith('::error::Build Output rejected: '), lines[0])
+        self.assertEqual(err.getvalue(), '')
+        return lines[0]
+
+    def test_unexpected_errors_are_one_error_line(self):
+        # Encrypted entries (general purpose flag bit 0): zipfile raises
+        # RuntimeError when reading.
+        self.write_zip(self.entries())
+        self.patch_headers(6, 8, 0x1)
+        self.assertIn('RuntimeError', self.assert_one_error_line())
+        # Unsupported compression method: NotImplementedError.
+        self.setUp()
+        self.write_zip(self.entries())
+        self.patch_headers(8, 10, 99)
+        self.assertIn('NotImplementedError', self.assert_one_error_line())
+        # Bad date argument.
+        self.setUp()
+        self.write_zip(self.entries())
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(vbo.main(['x', self.zip, EXPECTED, self.root, 'not-a-date']), 1)
+        self.assertTrue(out.getvalue().startswith('::error::'))
+        # A rejection message with a newline stays on one line.
+        self.setUp()
+        entries = self.entries()
+        entries[f'{W}/assets/a\nb.js'] = b'x'
+        self.write_zip(entries)
+        self.assert_one_error_line()
 
 
 class Expected(unittest.TestCase):

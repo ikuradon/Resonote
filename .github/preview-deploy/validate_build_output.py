@@ -327,18 +327,27 @@ def run(zip_path, expected_path, deploy_root, today=None):
             'compatibilityDate': new_worker_cfg['compatibilityDate']}
 
 
+def _one_line(text):
+    return ' '.join(str(text).split())[:500]
+
+
 def main(argv):
     if len(argv) not in (4, 5):
         print('usage: validate_build_output.py ZIP EXPECTED_JSON DEPLOY_ROOT [TODAY]', file=sys.stderr)
         return 2
-    today = datetime.date.fromisoformat(argv[4]) if len(argv) == 5 else None
+    # Every failure ends as exactly one ::error:: line and a non-zero exit,
+    # never a traceback.
     try:
+        today = datetime.date.fromisoformat(argv[4]) if len(argv) == 5 else None
         result = run(argv[1], argv[2], argv[3], today)
     except Rejected as e:
-        print(f'::error::Build Output rejected: {e}')
+        print(f'::error::Build Output rejected: {_one_line(e)}')
         return 1
     except zipfile.BadZipFile:
         print('::error::Build Output rejected: not a valid zip file')
+        return 1
+    except Exception as e:  # encrypted or unsupported entries, I/O errors, ...
+        print(f'::error::Build Output rejected: {type(e).__name__}: {_one_line(e)}')
         return 1
     print(f"Build Output OK: {result['files']} files, Worker {result['worker']}, "
           f"compatibility date {result['compatibilityDate']}")
