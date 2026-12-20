@@ -4,6 +4,7 @@ import { bindings, defineConfig } from 'cf/config';
 // Secrets are declared here without values. Values come from:
 // - local dev / preview: `.dev.vars` (`.dev.vars.<mode>` first), `.env*` or the process env
 // - deployed Workers: `wrangler secret put` / `cf` (never in this file)
+
 // Production-only routing, set by the deploy-production build step (DEPLOY_TARGET=production).
 // cf deploys `domains` in CI with override_existing_origin / override_existing_dns_record and
 // replaces the Worker's whole custom-domain set, so the list must name every hostname attached

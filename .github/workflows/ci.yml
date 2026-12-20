@@ -349,6 +349,13 @@ jobs:
           # (cloudflare.config.ts). Production only: never set it for staging.
           DEPLOY_TARGET: production
 
+      - name: Check production routing in the Build Output
+        # Fails if DEPLOY_TARGET stopped reaching cloudflare.config.ts, which
+        # would silently re-enable workers.dev for the production Worker.
+        run: |
+          jq -e '.workersDev == false and .previewUrls == false and .domains == ["resonote.cc"]' \
+            .cloudflare/output/v1/workers/default/worker.config.json
+
       - name: Deploy to production (Worker resonote)
         run: |
           set -euo pipefail
