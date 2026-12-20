@@ -27,8 +27,9 @@
   <a
     href={author.profileHref}
     class="text-xs font-medium text-accent hover:underline truncate min-w-0 flex-1"
-    >{author.displayName}</a
   >
+    {author.displayName}
+  </a>
   {#if author.formattedNip05}
     <span class="text-xs text-text-muted truncate flex-shrink-0" title={author.nip05 ?? ''}>
       ✓{author.formattedNip05}

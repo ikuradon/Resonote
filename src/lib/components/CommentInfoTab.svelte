@@ -50,8 +50,9 @@
             <a
               href={subtitleHref}
               class="mt-0.5 block truncate text-xs text-text-muted hover:text-accent hover:underline"
-              >{metadata.subtitle}</a
             >
+              {metadata.subtitle}
+            </a>
           {:else}
             <p class="mt-0.5 text-xs text-text-muted">{metadata.subtitle}</p>
           {/if}

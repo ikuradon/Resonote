@@ -160,8 +160,9 @@
           class="flex w-full items-center justify-center gap-3 rounded-2xl border border-border bg-surface-1 p-8 text-center transition-colors hover:bg-surface-2"
         >
           <span class="text-2xl">&#9654;</span>
-          <span class="font-display text-lg text-text-primary">{t('content.open_and_comment')}</span
-          >
+          <span class="font-display text-lg text-text-primary">
+            {t('content.open_and_comment')}
+          </span>
         </button>
       {/if}
 
@@ -304,8 +305,8 @@
 {:else}
   <div class="flex flex-col items-center gap-6 pt-20">
     <p class="font-display text-lg text-text-secondary">{t('content.unsupported')}</p>
-    <a href="/" class="text-sm text-accent transition-colors hover:text-accent-hover"
-      >{t('content.back_home')}</a
-    >
+    <a href="/" class="text-sm text-accent transition-colors hover:text-accent-hover">
+      {t('content.back_home')}
+    </a>
   </div>
 {/if}

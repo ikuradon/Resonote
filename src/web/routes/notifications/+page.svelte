@@ -92,9 +92,9 @@
             </a>
             <div class="min-w-0 flex-1">
               <p class="text-sm text-text-primary">
-                <a href={item.actor.profileHref} class="font-medium text-accent hover:underline"
-                  >{item.actor.displayName}</a
-                >
+                <a href={item.actor.profileHref} class="font-medium text-accent hover:underline">
+                  {item.actor.displayName}
+                </a>
                 <span class="text-text-secondary">{item.label}</span>
               </p>
               {#if item.reaction}
@@ -124,8 +124,9 @@
                 <a
                   href={item.contentPath}
                   class="mt-1 inline-block text-xs text-accent hover:text-accent-hover hover:underline"
-                  >{t('nip19.view_content')}</a
                 >
+                  {t('nip19.view_content')}
+                </a>
               {/if}
             </div>
             <span class="shrink-0 text-xs text-text-muted">{item.timeLabel}</span>

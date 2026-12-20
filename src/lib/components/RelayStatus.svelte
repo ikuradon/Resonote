@@ -62,9 +62,9 @@
     >
       <div class="mb-2 flex items-center justify-between">
         <span class="text-xs font-medium text-text-secondary">{t('relay.heading')}</span>
-        <span class="text-xs text-text-muted"
-          >{t('relay.connected', { count: connectedCount })}</span
-        >
+        <span class="text-xs text-text-muted">
+          {t('relay.connected', { count: connectedCount })}
+        </span>
       </div>
       <div class="space-y-1.5">
         {#each relays as relay (relay.url)}
