@@ -14,7 +14,9 @@
 # error. It never runs PR code, so it works the same for fork PRs.
 #
 # Workers Previews (second step) are swept the same way, gated by their own
-# token CLOUDFLARE_WORKERS_PREVIEW_API_TOKEN: Previews `pr-<N>` of the Worker
+# token CLOUDFLARE_WORKERS_PREVIEW_API_TOKEN and account
+# CLOUDFLARE_WORKERS_PREVIEW_ACCOUNT_ID (no fallback to the production
+# account ID): Previews `pr-<N>` of the Worker
 # `resonote-preview`, then the GitHub side of that provider only (comment
 # marker `<!-- preview-deploy-workers -->`, environment
 # `preview-workers-pr-<N>`). Each provider's GitHub state is touched only by
@@ -253,7 +255,7 @@ jobs:
         if: ${{ !cancelled() }}
         env:
           CF_TOKEN: ${{ secrets.CLOUDFLARE_WORKERS_PREVIEW_API_TOKEN }}
-          CF_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_PREVIEW_ACCOUNT_ID || secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CF_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_WORKERS_PREVIEW_ACCOUNT_ID }}
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           PREVIEW_WORKER: resonote-preview
@@ -262,7 +264,7 @@ jobs:
           # Make failures inside $(...) fatal too.
           shopt -s inherit_errexit
           if [[ -z "$CF_TOKEN" || -z "$CF_ACCOUNT_ID" ]]; then
-            echo "::notice::CLOUDFLARE_WORKERS_PREVIEW_API_TOKEN / account ID not available; skipping the Workers Preview cleanup"
+            echo "::notice::CLOUDFLARE_WORKERS_PREVIEW_API_TOKEN / CLOUDFLARE_WORKERS_PREVIEW_ACCOUNT_ID not available; skipping the Workers Preview cleanup"
             exit 0
           fi
           API="https://api.cloudflare.com/client/v4/accounts/$CF_ACCOUNT_ID/workers/workers/$PREVIEW_WORKER/previews"
