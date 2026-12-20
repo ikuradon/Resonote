@@ -6,7 +6,7 @@
 
 ## OVERVIEW
 
-Resonote = SvelteKit SPA + Cloudflare Pages + Hono API + Nostr comment/runtime system. Root guidance is supplemented by `CLAUDE.md`; child `AGENTS.md` files hold sharper local rules.
+Resonote = SvelteKit SPA + Cloudflare Workers (adapter-cloudflare 10) + Hono API + Nostr comment/runtime system. Root guidance is supplemented by `CLAUDE.md`; child `AGENTS.md` files hold sharper local rules.
 
 ## STRUCTURE
 
@@ -70,7 +70,6 @@ Resonote = SvelteKit SPA + Cloudflare Pages + Hono API + Nostr comment/runtime s
 
 ```bash
 pnpm run dev
-pnpm run dev:full
 pnpm run build
 pnpm run preview
 pnpm run lint
@@ -86,5 +85,5 @@ pnpm run check:auftakt-migration -- --proof
 ## NOTES
 
 - Depth/size justify child guides at `packages/`, `src/shared/`, `src/features/`, `src/server/api/`, `src/lib/components/`, and `e2e/`.
-- Generated/build caches (`.svelte-kit/`, `build/`, `.wrangler/`, `dist-extension/`) are noisy; treat source directories as truth.
+- Generated/build caches (`.svelte-kit/`, `.cloudflare/`, `build/`, `.wrangler/`, `dist-extension/`) are noisy; treat source directories as truth.
 - `README.md` is onboarding-grade; `CLAUDE.md` is policy-grade; child AGENTS should capture only local deltas.
