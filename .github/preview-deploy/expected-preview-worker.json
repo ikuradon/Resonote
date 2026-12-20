@@ -1,0 +1,21 @@
+{
+  "targetWorker": "resonote-preview",
+  "sourceWorkerNames": ["resonote"],
+  "buildContextModes": ["production"],
+  "minCompatibilityDate": "2026-03-28",
+  "compatibilityFlags": ["nodejs_compat"],
+  "assets": {
+    "notFoundHandling": "none",
+    "runWorkerFirst": ["/api/*"]
+  },
+  "env": {
+    "SYSTEM_NOSTR_PRIVKEY": { "type": "secret" },
+    "YOUTUBE_API_KEY": { "type": "secret" },
+    "ASSETS": { "type": "assets" }
+  },
+  "manifest": {
+    "type": "partial",
+    "mainModule": "index.js",
+    "modules": {}
+  }
+}

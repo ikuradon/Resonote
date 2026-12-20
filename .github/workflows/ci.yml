@@ -255,6 +255,19 @@ jobs:
           path: dist-extension/
           retention-days: 7
 
+  preview-deploy-validator:
+    # Unit tests of the Build Output validator that `Preview Deploy` runs
+    # from main (.github/preview-deploy/).
+    name: Preview Deploy Validator
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Validator unit tests
+        run: python3 -I .github/preview-deploy/test_validate_build_output.py -v
+
   # Deploys use `cf deploy --prebuilt`: it uploads the Build Output in .cloudflare/output
   # (built in the step before, from this trusted push/tag checkout) without building again.
   # cf comes from the exact-pinned devDependency in pnpm-lock.yaml (no npx cf@latest).
