@@ -277,9 +277,8 @@ function createMaterializedSubscriptionRuntime(
           new Observable<unknown>((observer) => {
             const pendingMaterializations = new Set<Promise<void>>();
             let settled:
-              | { readonly type: 'complete' }
-              | { readonly type: 'error'; error: unknown }
-              | null = null;
+              { readonly type: 'complete' } | { readonly type: 'error'; error: unknown } | null =
+              null;
             let disposed = false;
 
             const finishIfIdle = () => {
@@ -2239,8 +2238,7 @@ export function createResonoteCoordinator<TResult, TLatestResult>({
       );
       return (
         ((fallback as { event?: { content?: string } | null }).event?.content as
-          | string
-          | undefined) ?? null
+          string | undefined) ?? null
       );
     },
     loadCommentSubscriptionDeps: () =>
@@ -2268,8 +2266,7 @@ export function createResonoteCoordinator<TResult, TLatestResult>({
 
 export async function cachedFetchById<TResult>(
   coordinatorOrRuntime:
-    | Pick<ResonoteCoordinator<TResult, unknown>, 'cachedFetchById'>
-    | CoordinatorReadRuntime,
+    Pick<ResonoteCoordinator<TResult, unknown>, 'cachedFetchById'> | CoordinatorReadRuntime,
   eventId: string
 ): Promise<TResult> {
   if (isCoordinatorReadRuntime(coordinatorOrRuntime)) {
@@ -2293,8 +2290,7 @@ export function invalidateFetchByIdCache<TResult>(
 
 export function useCachedLatest<TResult>(
   coordinatorOrRuntime:
-    | Pick<ResonoteCoordinator<unknown, TResult>, 'useCachedLatest'>
-    | CoordinatorReadRuntime,
+    Pick<ResonoteCoordinator<unknown, TResult>, 'useCachedLatest'> | CoordinatorReadRuntime,
   pubkey: string,
   kind: number
 ): TResult {

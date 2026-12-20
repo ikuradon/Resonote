@@ -159,21 +159,10 @@ The core selection model should be centered on intent, candidates, and plans:
 
 ```ts
 type RelaySelectionIntent =
-  | 'read'
-  | 'subscribe'
-  | 'repair'
-  | 'publish'
-  | 'reply'
-  | 'reaction'
-  | 'mention';
+  'read' | 'subscribe' | 'repair' | 'publish' | 'reply' | 'reaction' | 'mention';
 
 type RelayCandidateSource =
-  | 'default'
-  | 'nip65-read'
-  | 'nip65-write'
-  | 'temporary-hint'
-  | 'durable-hint'
-  | 'audience';
+  'default' | 'nip65-read' | 'nip65-write' | 'temporary-hint' | 'durable-hint' | 'audience';
 
 interface RelaySelectionDiagnostic {
   readonly relay: string;

@@ -2,8 +2,7 @@ import { resolveByApi } from '$shared/content/resolution.js';
 import { fromBase64url, toBase64url } from '$shared/content/url-utils.js';
 
 export type ResolveEncodedNavigationResult =
-  | { path: string }
-  | { errorKey: 'resolve.error.not_found' | 'resolve.error.parse_failed' };
+  { path: string } | { errorKey: 'resolve.error.not_found' | 'resolve.error.parse_failed' };
 
 export async function resolveEncodedNavigation(
   encodedUrl: string

@@ -19,11 +19,7 @@ interface CommentFormViewModelOptions {
 }
 
 export type CommentSubmitResult =
-  | 'sent'
-  | 'failed'
-  | 'skipped'
-  | 'position_required'
-  | 'private_key_blocked';
+  'sent' | 'failed' | 'skipped' | 'position_required' | 'private_key_blocked';
 
 export function createCommentFormViewModel(options: CommentFormViewModelOptions) {
   const auth = getAuth();

@@ -41,9 +41,10 @@ const { coordinator } = vi.hoisted(() => ({
         categories: []
       })
     ),
-    fetchCustomEmojiSources: vi.fn(
-      async (): Promise<TestCustomEmojiSourcesResult> => ({ listEvent: null, setEvents: [] })
-    )
+    fetchCustomEmojiSources: vi.fn(async (): Promise<TestCustomEmojiSourcesResult> => ({
+      listEvent: null,
+      setEvents: []
+    }))
   }
 }));
 
