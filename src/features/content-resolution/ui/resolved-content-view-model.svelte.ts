@@ -148,7 +148,7 @@ export function createResolvedContentViewModel(
             void store?.addSubscription(sub);
           }
           if (result.resolvedPath) {
-            replaceState(result.resolvedPath, {});
+            void replaceState(result.resolvedPath, {});
           }
         });
       })

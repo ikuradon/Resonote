@@ -55,8 +55,8 @@
     "@eslint/js": "^10.0.1",
     "@ikuradon/tsunagiya": "^0.4.0",
     "@playwright/test": "^1.66.0",
-    "@sveltejs/adapter-cloudflare": "^7.2.10",
-    "@sveltejs/kit": "^2.70.4",
+    "@sveltejs/adapter-cloudflare": "^8.0.4",
+    "@sveltejs/kit": "^3.5.3",
     "@sveltejs/vite-plugin-svelte": "^7.3.3",
     "@tailwindcss/vite": "^4.3.5",
     "@types/chrome": "^0.1.43",
@@ -80,10 +80,10 @@
     "tailwindcss": "^4.3.5",
     "typescript": "^6.0.3",
     "typescript-eslint": "^8.75.0",
-    "vite": "^8.4.2",
+    "vite": "^8.4.4",
     "vitest": "^4.1.12",
     "webextension-polyfill": "^0.12.0",
-    "wrangler": "^4.173.1"
+    "wrangler": "^4.176.0"
   },
   "dependencies": {
     "@auftakt/adapter-dexie": "workspace:*",

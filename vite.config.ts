@@ -1,4 +1,5 @@
 import { codecovVitePlugin } from '@codecov/vite-plugin';
+import adapter from '@sveltejs/adapter-cloudflare';
 import { sveltekit } from '@sveltejs/kit/vite';
 import tailwindcss from '@tailwindcss/vite';
 import { fileURLToPath, URL } from 'node:url';
@@ -25,7 +26,25 @@ export default defineConfig(({ mode }) => ({
       }
     },
     tailwindcss(),
-    sveltekit(),
+    sveltekit({
+      adapter: adapter(),
+      alias: {
+        $lib: 'src/lib',
+        $shared: 'src/shared',
+        $features: 'src/features',
+        $appcore: 'src/app',
+        $extension: 'src/extension',
+        $server: 'src/server'
+      },
+      files: {
+        routes: 'src/web/routes',
+        appTemplate: 'src/web/app.html'
+      },
+      // Kit 3's own runtime components (node_modules/@sveltejs/kit) use runes-only syntax,
+      // so only force runes for app code and let Svelte infer the mode for dependencies.
+      dynamicCompileOptions: ({ filename }) =>
+        filename.includes('node_modules') ? undefined : { runes: true }
+    }),
     codecovVitePlugin({
       enableBundleAnalysis: !!process.env.CODECOV_TOKEN,
       bundleName: 'resonote',
