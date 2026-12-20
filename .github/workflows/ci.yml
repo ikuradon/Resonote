@@ -24,7 +24,8 @@ concurrency:
   # event_name keeps a manual dispatch on main from being cancelled by (or
   # cancelling) a push run on main.
   group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: true
+  # A second dispatch queues instead of cancelling a running production deploy.
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
 
 jobs:
   lint-and-check:
@@ -333,7 +334,7 @@ jobs:
     needs: [lint-and-check, audit, test, bundle-profile, e2e, build-extension]
     # v* tag (release), or a manual dispatch on main with the exact confirmation.
     if: >-
-      startsWith(github.ref, 'refs/tags/v') ||
+      (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) ||
       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
        inputs.confirm == 'deploy resonote')
     runs-on: ubuntu-latest
@@ -375,7 +376,8 @@ jobs:
     name: Publish Extension
     needs: [deploy-production]
     # Runs only after deploy-production succeeded (needs without always()).
-    if: startsWith(github.ref, 'refs/tags/v')
+    # Tag pushes only: a dispatch (even with --ref of a v* tag) never publishes.
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     strategy:
       matrix:
