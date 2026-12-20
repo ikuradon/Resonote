@@ -3,7 +3,7 @@
  * Covers sections 10 and 11 of e2e-test-scenarios.md.
  */
 import { npubEncode } from '@auftakt/core';
-import { expect, test } from '@playwright/test';
+import { expect, type Page, test } from '@playwright/test';
 
 import {
   broadcastEventsOnAllRelays,
@@ -28,6 +28,55 @@ const user = createTestIdentity();
 const otherUser = createTestIdentity();
 const thirdUser = createTestIdentity();
 const otherNpub = npubEncode(otherUser.pubkey);
+
+const MUTE_USER_BUTTON = /Mute User|Mute user/i;
+
+/**
+ * Open the More actions menu of the comment containing `text`.
+ *
+ * The first Shout render calls scrollToEnd(), which keeps re-scrolling the list
+ * on resize for 500 ms, and CommentActionMenu closes on any scroll. A click in
+ * that window can open the menu and have it closed again before the assertion.
+ * Wait until the list has not scrolled for 600 ms, then click, and click again
+ * if the menu was still closed by a late scroll.
+ */
+async function openCommentMenu(page: Page, text: string): Promise<void> {
+  await page.evaluate(() => {
+    const w = window as unknown as { __lastScrollAt?: number };
+    w.__lastScrollAt = performance.now();
+    window.addEventListener(
+      'scroll',
+      () => {
+        w.__lastScrollAt = performance.now();
+      },
+      { capture: true, passive: true }
+    );
+  });
+  await expect
+    .poll(
+      () =>
+        page.evaluate(
+          () =>
+            performance.now() -
+            ((window as unknown as { __lastScrollAt?: number }).__lastScrollAt ?? 0)
+        ),
+      { timeout: 10_000 }
+    )
+    .toBeGreaterThan(600);
+
+  const trigger = page
+    .locator('article, div')
+    .filter({ hasText: text })
+    .first()
+    .getByRole('button', { name: /More actions/i })
+    .first();
+  await expect(async () => {
+    if ((await trigger.getAttribute('aria-expanded')) !== 'true') {
+      await trigger.click();
+    }
+    await expect(trigger).toHaveAttribute('aria-expanded', 'true', { timeout: 1_000 });
+  }).toPass({ timeout: 10_000 });
+}
 
 test.describe('Profile page — follow/unfollow', () => {
   test.beforeEach(async ({ page }) => {
@@ -163,13 +212,9 @@ test.describe('Mute from comment card', () => {
     await expect(page.getByText('Mutable comment').first()).toBeVisible({ timeout: 15_000 });
 
     // Mute is in the More actions menu
-    const commentEl = page.locator('article, div').filter({ hasText: 'Mutable comment' }).first();
-    await commentEl
-      .getByRole('button', { name: /More actions/i })
-      .first()
-      .click();
+    await openCommentMenu(page, 'Mutable comment');
 
-    const muteBtn = page.getByRole('button', { name: /Mute User|Mute user/i }).first();
+    const muteBtn = page.getByRole('button', { name: MUTE_USER_BUTTON }).first();
     await expect(muteBtn).toBeVisible({ timeout: 5_000 });
 
     // Close menu
@@ -189,17 +234,10 @@ test.describe('Mute from comment card', () => {
     await expect(page.getByText('Own comment no mute').first()).toBeVisible({ timeout: 15_000 });
 
     // Open More actions menu on own comment
-    const commentEl = page
-      .locator('article, div')
-      .filter({ hasText: 'Own comment no mute' })
-      .first();
-    await commentEl
-      .getByRole('button', { name: /More actions/i })
-      .first()
-      .click();
+    await openCommentMenu(page, 'Own comment no mute');
 
     // Mute User button should not exist for own comment
-    const muteButtons = page.getByRole('button', { name: /Mute User|Mute user/i });
+    const muteButtons = page.getByRole('button', { name: MUTE_USER_BUTTON });
     await expect(muteButtons).toHaveCount(0);
 
     // Close menu
@@ -219,7 +257,7 @@ test.describe('Mute from comment card', () => {
 
     // When not logged in, More actions menu is still present but Mute is not shown
     // Check there's no Mute User button visible anywhere
-    await expect(page.getByRole('button', { name: /Mute User|Mute user/i })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: MUTE_USER_BUTTON })).toHaveCount(0);
   });
 
   test('should show confirm dialog when mute clicked', async ({ page }) => {
@@ -235,12 +273,8 @@ test.describe('Mute from comment card', () => {
     await expect(page.getByText('Mute dialog test').first()).toBeVisible({ timeout: 15_000 });
 
     // Mute is in the More actions menu
-    const commentEl = page.locator('article, div').filter({ hasText: 'Mute dialog test' }).first();
-    await commentEl
-      .getByRole('button', { name: /More actions/i })
-      .first()
-      .click();
-    const muteBtn = page.getByRole('button', { name: /Mute User|Mute user/i }).first();
+    await openCommentMenu(page, 'Mute dialog test');
+    const muteBtn = page.getByRole('button', { name: MUTE_USER_BUTTON }).first();
     await muteBtn.click();
 
     // Confirm dialog should appear with mute message
@@ -262,12 +296,8 @@ test.describe('Mute from comment card', () => {
     await expect(page.getByText('Mute publish test').first()).toBeVisible({ timeout: 15_000 });
 
     // Mute is in the More actions menu
-    const commentEl = page.locator('article, div').filter({ hasText: 'Mute publish test' }).first();
-    await commentEl
-      .getByRole('button', { name: /More actions/i })
-      .first()
-      .click();
-    const muteBtn = page.getByRole('button', { name: /Mute User|Mute user/i }).first();
+    await openCommentMenu(page, 'Mute publish test');
+    const muteBtn = page.getByRole('button', { name: MUTE_USER_BUTTON }).first();
     await muteBtn.click();
 
     // Click confirm button in dialog
@@ -296,15 +326,8 @@ test.describe('Mute from comment card', () => {
     await expect(page.getByText('Will be muted comment').first()).toBeVisible({ timeout: 15_000 });
 
     // Mute is in the More actions menu
-    const commentEl = page
-      .locator('article, div')
-      .filter({ hasText: 'Will be muted comment' })
-      .first();
-    await commentEl
-      .getByRole('button', { name: /More actions/i })
-      .first()
-      .click();
-    const muteBtn = page.getByRole('button', { name: /Mute User|Mute user/i }).first();
+    await openCommentMenu(page, 'Will be muted comment');
+    const muteBtn = page.getByRole('button', { name: MUTE_USER_BUTTON }).first();
     await muteBtn.click();
 
     const confirmBtn = page.getByRole('button', { name: /Confirm|確認/i }).last();
