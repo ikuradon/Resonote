@@ -58,17 +58,25 @@ test.describe('Multi-step navigation history', () => {
   });
 
   test('should handle back 5 times from deep navigation', async ({ page }) => {
-    await page.goto('/');
-    await page.goto('/spotify/track/4C6zDr6e86HYqLxPAhO8jA');
-    await page.goto('/youtube/video/dQw4w9WgXcQ');
-    await page.goto('/settings');
-    await page.goto('/niconico/video/sm9');
+    const path = [
+      '/',
+      '/spotify/track/4C6zDr6e86HYqLxPAhO8jA',
+      '/youtube/video/dQw4w9WgXcQ',
+      '/settings',
+      '/niconico/video/sm9'
+    ];
+    for (const url of path) {
+      await page.goto(url);
+      await expect(page).toHaveURL(url);
+    }
 
-    await page.goBack(); // → settings
-    await page.goBack(); // → youtube
-    await page.goBack(); // → spotify
-    await page.goBack(); // → home
-    await expect(page).toHaveURL('/');
+    // Wait for each back navigation to settle before the next one: issuing
+    // goBack() while the previous history navigation is still in flight makes
+    // Playwright fail with "Not attached to an active page".
+    for (const url of path.slice(0, -1).reverse()) {
+      await page.goBack();
+      await expect(page).toHaveURL(url);
+    }
   });
 });
 
