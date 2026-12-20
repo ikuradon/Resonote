@@ -648,8 +648,7 @@ describe('EventCoordinator read policy', () => {
     const onEvent = vi.fn();
     const onComplete = vi.fn();
     let candidateHandler:
-      | ((candidate: { event: unknown; relayUrl: string }) => Promise<void> | void)
-      | undefined;
+      ((candidate: { event: unknown; relayUrl: string }) => Promise<void> | void) | undefined;
     const coordinator = createEventCoordinator({
       transport: {
         subscribe: vi.fn((_filters, _options, handlers) => {
@@ -686,8 +685,7 @@ describe('EventCoordinator read policy', () => {
     const calls: string[] = [];
     let releaseMaterialization: (() => void) | null = null;
     let candidateHandler:
-      | ((candidate: { event: unknown; relayUrl: string }) => Promise<void> | void)
-      | undefined;
+      ((candidate: { event: unknown; relayUrl: string }) => Promise<void> | void) | undefined;
     let completeHandler: (() => void) | undefined;
     const coordinator = createEventCoordinator({
       transport: {
@@ -738,8 +736,7 @@ describe('EventCoordinator read policy', () => {
   it('drops rejected subscription candidates before consumer callbacks', async () => {
     const onEvent = vi.fn();
     let candidateHandler:
-      | ((candidate: { event: unknown; relayUrl: string }) => Promise<void> | void)
-      | undefined;
+      ((candidate: { event: unknown; relayUrl: string }) => Promise<void> | void) | undefined;
     const coordinator = createEventCoordinator({
       transport: {
         subscribe: vi.fn((_filters, _options, handlers) => {
@@ -773,8 +770,7 @@ describe('EventCoordinator read policy', () => {
     const onEvent = vi.fn();
     const recordRelayHint = vi.fn(async () => {});
     let candidateHandler:
-      | ((candidate: { event: unknown; relayUrl: string }) => Promise<void> | void)
-      | undefined;
+      ((candidate: { event: unknown; relayUrl: string }) => Promise<void> | void) | undefined;
     const coordinator = createEventCoordinator({
       transport: {
         subscribe: vi.fn((_filters, _options, handlers) => {

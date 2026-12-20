@@ -390,8 +390,7 @@ it('subscribes through relay candidates but emits only accepted visible events',
   const onEvent = vi.fn();
   const onComplete = vi.fn();
   let candidateHandler:
-    | ((candidate: { event: unknown; relayUrl: string }) => Promise<void> | void)
-    | undefined;
+    ((candidate: { event: unknown; relayUrl: string }) => Promise<void> | void) | undefined;
   const coordinator = createEventCoordinator({
     transport: {
       subscribe: vi.fn((_filters, _options, handlers) => {
@@ -419,8 +418,7 @@ it('subscribes through relay candidates but emits only accepted visible events',
 it('drops rejected subscription candidates before consumer callbacks', async () => {
   const onEvent = vi.fn();
   let candidateHandler:
-    | ((candidate: { event: unknown; relayUrl: string }) => Promise<void> | void)
-    | undefined;
+    ((candidate: { event: unknown; relayUrl: string }) => Promise<void> | void) | undefined;
   const coordinator = createEventCoordinator({
     transport: {
       subscribe: vi.fn((_filters, _options, handlers) => {

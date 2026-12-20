@@ -241,8 +241,7 @@ interface Nip07Extension {
 
 function getNostrExtension(): Nip07Extension {
   const nostr = (globalThis as Record<string, unknown>).window as
-    | { nostr?: Nip07Extension }
-    | undefined;
+    { nostr?: Nip07Extension } | undefined;
 
   if (!nostr?.nostr) {
     throw new Error('NIP-07 extension (window.nostr) is not available');

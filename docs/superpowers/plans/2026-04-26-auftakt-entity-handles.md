@@ -241,12 +241,7 @@ import {
 } from '@auftakt/core';
 
 export type EntityHandleState =
-  | 'missing'
-  | 'local'
-  | 'partial'
-  | 'relay-confirmed'
-  | 'deleted'
-  | 'repaired';
+  'missing' | 'local' | 'partial' | 'relay-confirmed' | 'deleted' | 'repaired';
 
 export interface EntityFetchOptions {
   readonly cacheOnly?: boolean;

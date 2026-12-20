@@ -282,8 +282,7 @@ async function performCachedFetchById(
 
 export async function cachedFetchById<TResult>(
   coordinatorOrRuntime:
-    | { cachedFetchById(eventId: string): Promise<TResult> }
-    | CoordinatorReadRuntime,
+    { cachedFetchById(eventId: string): Promise<TResult> } | CoordinatorReadRuntime,
   eventId: string
 ): Promise<TResult> {
   if (isCoordinatorReadRuntime(coordinatorOrRuntime)) {
@@ -294,8 +293,7 @@ export async function cachedFetchById<TResult>(
 
 export function invalidateFetchByIdCache(
   coordinatorOrRuntime:
-    | { invalidateFetchByIdCache(eventId: string): void }
-    | CoordinatorReadRuntime,
+    { invalidateFetchByIdCache(eventId: string): void } | CoordinatorReadRuntime,
   eventId: string
 ): void {
   if (isCoordinatorReadRuntime(coordinatorOrRuntime)) {
@@ -419,8 +417,7 @@ function createLatestReadDriver<TEvent extends StoredEvent>(
 
 export function useCachedLatest<TResult>(
   coordinatorOrRuntime:
-    | { useCachedLatest(pubkey: string, kind: number): TResult }
-    | CoordinatorReadRuntime,
+    { useCachedLatest(pubkey: string, kind: number): TResult } | CoordinatorReadRuntime,
   pubkey: string,
   kind: number
 ): TResult {

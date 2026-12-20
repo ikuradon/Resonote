@@ -42,8 +42,7 @@ export interface EventCoordinatorRelayCandidate {
 }
 
 export type EventCoordinatorIngressResult =
-  | { readonly ok: true; readonly event: StoredEvent }
-  | { readonly ok: false };
+  { readonly ok: true; readonly event: StoredEvent } | { readonly ok: false };
 
 interface AcceptedRelayCandidate {
   readonly event: StoredEvent;
@@ -51,8 +50,7 @@ interface AcceptedRelayCandidate {
 }
 
 type AcceptedRelayCandidateResult =
-  | { readonly ok: true; readonly accepted: AcceptedRelayCandidate }
-  | { readonly ok: false };
+  { readonly ok: true; readonly accepted: AcceptedRelayCandidate } | { readonly ok: false };
 
 export interface EventCoordinatorRelayGateway {
   verify(
@@ -294,9 +292,8 @@ export function createEventCoordinator(deps: {
     const pendingDeliveries = new Set<Promise<void>>();
     let disposed = false;
     let transportSettled:
-      | { readonly type: 'complete' }
-      | { readonly type: 'error'; readonly error: unknown }
-      | null = null;
+      { readonly type: 'complete' } | { readonly type: 'error'; readonly error: unknown } | null =
+      null;
 
     const finishIfIdle = () => {
       if (!transportSettled || pendingDeliveries.size > 0 || disposed) return;

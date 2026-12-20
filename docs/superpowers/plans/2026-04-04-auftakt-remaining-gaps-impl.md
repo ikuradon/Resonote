@@ -124,12 +124,7 @@ pnpm vitest run src/shared/nostr/auftakt/core/relay/closed-reason.test.ts
 
 ```typescript
 export type ClosedReasonCategory =
-  | 'auth-required'
-  | 'rate-limited'
-  | 'subscription-limit'
-  | 'restricted'
-  | 'error'
-  | 'unknown';
+  'auth-required' | 'rate-limited' | 'subscription-limit' | 'restricted' | 'error' | 'unknown';
 
 export interface ClosedReasonInfo {
   category: ClosedReasonCategory;

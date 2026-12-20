@@ -161,8 +161,7 @@ interface AcceptedRelayCandidate {
 }
 
 type AcceptedRelayCandidateResult =
-  | { readonly ok: true; readonly accepted: AcceptedRelayCandidate }
-  | { readonly ok: false };
+  { readonly ok: true; readonly accepted: AcceptedRelayCandidate } | { readonly ok: false };
 ```
 
 - [ ] **Step 4: Add the in-flight map and accepted-candidate processor**
@@ -336,8 +335,7 @@ it('emits duplicate subscription candidates once while preserving relay hints', 
   const onEvent = vi.fn();
   const recordRelayHint = vi.fn(async () => {});
   let candidateHandler:
-    | ((candidate: { event: unknown; relayUrl: string }) => Promise<void> | void)
-    | undefined;
+    ((candidate: { event: unknown; relayUrl: string }) => Promise<void> | void) | undefined;
   const coordinator = createEventCoordinator({
     transport: {
       subscribe: vi.fn((_filters, _options, handlers) => {

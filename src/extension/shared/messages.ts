@@ -36,11 +36,7 @@ export interface OpenContentMessage {
 }
 
 export type ExtensionMessage =
-  | SiteDetectedMessage
-  | PlaybackStateMessage
-  | SiteLostMessage
-  | SeekMessage
-  | OpenContentMessage;
+  SiteDetectedMessage | PlaybackStateMessage | SiteLostMessage | SeekMessage | OpenContentMessage;
 
 const VALID_MESSAGE_TYPES = new Set<ExtensionMessage['type']>([
   'resonote:site-detected',

@@ -11,9 +11,7 @@ export const NIP53_SPACE_STATUSES = ['open', 'private', 'closed'] as const;
 export type Nip53ActivityStatus = (typeof NIP53_ACTIVITY_STATUSES)[number];
 export type Nip53SpaceStatus = (typeof NIP53_SPACE_STATUSES)[number];
 export type Nip53AddressKind =
-  | typeof NIP53_LIVE_STREAM_KIND
-  | typeof NIP53_MEETING_SPACE_KIND
-  | typeof NIP53_MEETING_ROOM_KIND;
+  typeof NIP53_LIVE_STREAM_KIND | typeof NIP53_MEETING_SPACE_KIND | typeof NIP53_MEETING_ROOM_KIND;
 
 export interface Nip53AddressInput {
   readonly kind: Nip53AddressKind;

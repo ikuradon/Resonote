@@ -1074,8 +1074,7 @@ pnpm add butterchurn butterchurn-presets
 
   onMount(() => {
     let visualizer:
-      | ReturnType<(typeof import('butterchurn'))['default']['createVisualizer']>
-      | undefined;
+      ReturnType<(typeof import('butterchurn'))['default']['createVisualizer']> | undefined;
     let audioCtx: AudioContext | undefined;
     let sourceNode: MediaElementAudioSourceNode | undefined;
 

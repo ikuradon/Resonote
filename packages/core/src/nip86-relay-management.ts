@@ -35,9 +35,7 @@ export const NIP86_METHODS = [
 export type Nip86RelayManagementMethod = (typeof NIP86_METHODS)[number];
 export type Nip86JsonPrimitive = string | number | boolean | null;
 export type Nip86JsonValue =
-  | Nip86JsonPrimitive
-  | readonly Nip86JsonValue[]
-  | { readonly [key: string]: Nip86JsonValue };
+  Nip86JsonPrimitive | readonly Nip86JsonValue[] | { readonly [key: string]: Nip86JsonValue };
 
 export interface Nip86ManagementRequest<
   Method extends Nip86RelayManagementMethod = Nip86RelayManagementMethod
