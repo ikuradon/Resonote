@@ -817,8 +817,9 @@ This replaces `AudioEmbed.svelte` with video support, image fallback, and visual
                 <a
                   href={feedHref}
                   class="truncate text-xs text-zinc-400 hover:text-accent hover:underline"
-                  >{feedTitle}</a
                 >
+                  {feedTitle}
+                </a>
               {:else}
                 <p class="truncate text-xs text-zinc-400">{feedTitle}</p>
               {/if}
