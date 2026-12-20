@@ -35,10 +35,18 @@ const PAGE_HEADERS: Record<string, string> = {
   'Permissions-Policy': 'camera=(), microphone=(), geolocation=()'
 };
 
-function setHeaders(response: Response, headers: Record<string, string>): void {
-  for (const [key, value] of Object.entries(headers)) {
-    response.headers.set(key, value);
+/**
+ * Returns a copy of `response` with `headers` applied. SvelteKit 3 may hand back
+ * responses whose headers are immutable, so never mutate the original in place.
+ */
+function withHeaders(response: Response, ...headerSets: Record<string, string>[]): Response {
+  const result = new Response(response.body, response);
+  for (const headers of headerSets) {
+    for (const [key, value] of Object.entries(headers)) {
+      result.headers.set(key, value);
+    }
   }
+  return result;
 }
 
 export const handle: Handle = async ({ event, resolve }) => {
@@ -50,12 +58,8 @@ export const handle: Handle = async ({ event, resolve }) => {
       passThroughOnException: () => {},
       props: {}
     });
-    setHeaders(response, COMMON_HEADERS);
-    return response;
+    return withHeaders(response, COMMON_HEADERS);
   }
 
-  const response = await resolve(event);
-  setHeaders(response, COMMON_HEADERS);
-  setHeaders(response, PAGE_HEADERS);
-  return response;
+  return withHeaders(await resolve(event), COMMON_HEADERS, PAGE_HEADERS);
 };
