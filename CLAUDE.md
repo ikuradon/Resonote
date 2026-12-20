@@ -154,7 +154,7 @@ kind:10003 で外部コンテンツを `i` タグ (NIP-73 拡張) でブック�
 - `src/server/lib/audio-metadata.ts`: ID3v2/Vorbis/FLAC メタデータパーサー
 - `src/server/lib/safe-fetch.ts`: SSRF 防御 — `safeFetch()` で全 server-side fetch を行う (リダイレクト各ホップで `assertSafeUrl()` 検証)
 - `src/hooks.server.ts`: SvelteKit hooks — `/api/` パスを Hono アプリにルーティング。bindings (`env`) と `waitUntil` は `cloudflare:workers` モジュールから取得 (adapter-cloudflare 8 以降 `event.platform` は渡されない)。型は `src/cloudflare-workers.d.ts` (最小定義。build 時に `.cloudflare/types/index.d.ts` が生成されるが、runtime 型全体を含み DOM lib と衝突するため使わない)
-- 環境変数: `SYSTEM_NOSTR_PRIVKEY` (hex, 必須) / `YOUTUBE_API_KEY` (任意) — `cloudflare.config.ts` で `bindings.secret()` として宣言 (値は書かない)。値は `.dev.vars` (ローカル) / `wrangler secret put` または `cf` (Worker の secret)。宣言していない secret はローカルの Worker に渡らない
+- 環境変数: `SYSTEM_NOSTR_PRIVKEY` (hex, 必須) / `YOUTUBE_API_KEY` (アプリとしては任意だが、宣言済みなので deploy 先の各 Worker に secret として存在しないと `cf deploy` が失敗する。実キーが無ければ空でない placeholder でよい) — `cloudflare.config.ts` で `bindings.secret()` として宣言 (値は書かない)。値は `.dev.vars` (ローカル) / `wrangler secret put` または `cf` (Worker の secret)。宣言していない secret はローカルの Worker に渡らない
 - `UNSAFE_ALLOW_PRIVATE_IPS` は E2E 専用。`cloudflare.config.ts` で `mode === 'e2e'` のときだけ宣言し、値は `playwright.config.ts` が書く gitignore 済み `.dev.vars.e2e` から入る。deploy 可能な mode や Worker の secret には絶対に入れない
 
 ### Nostr Layer
@@ -266,8 +266,8 @@ Svelte 5 `$state` runes are used in owner modules, not in a central store direct
 - **Hosting**: Cloudflare Workers (static assets + Worker) へ移行中。ビルドは adapter-cloudflare 10 の Build Output (`.cloudflare/output/v1/`)。本番ドメインは切り替え完了まで Cloudflare Pages
 - **CI**: GitHub Actions (`ci.yml`) — lint-and-check + audit + test + e2e + build-extension (parallel) → deploy。Node.js 24
 - **Deploy trigger**: Push to `main` → staging, `v*` tag → production。**現在は一時停止中**: `deploy-staging` / `deploy-production` は job レベル `if: false` (Pages へは Workers 用出力を deploy できないため)。`publish-extension` も skip される。Workers への deploy は deploy switch PR で戻す
-- **Preview deploy**: `preview-build.yml` が `CLOUDFLARE_PREVIEW_BUILD=true pnpm build` で Preview Build Output を作り `preview-worker` artifact (`v1/...`) として upload → `preview-deploy.yml` が deploy。内部 PR は自動、fork PR は `ok-to-test` ラベル付与で許可。`preview-cleanup.yml` で PR クローズ時に自動削除
-- **Secrets**: Worker ごとに `wrangler secret put <NAME> --name <worker>` (または `cf`) で設定。Pages の secret は引き継がれない
+- **Preview deploy**: `preview-build.yml` が `CLOUDFLARE_PREVIEW_BUILD=true pnpm build` で Preview Build Output を作り `preview-worker` artifact (`v1/...`) として upload → `preview-deploy.yml` が deploy。内部 PR は自動。fork PR は自動では deploy されず、maintainer がレビューした head の完全な SHA を指定して main の workflow を手動実行する (`gh workflow run preview-deploy.yml -f pr_number=<N> -f head_sha=<40 桁 SHA>`)。`preview-cleanup.yml` で PR クローズ時に自動削除
+- **Secrets**: Worker ごとに `wrangler secret put <NAME> --name <worker>` (または `cf`) で設定。Pages の secret は引き継がれない。`cloudflare.config.ts` で宣言した `SYSTEM_NOSTR_PRIVKEY` と `YOUTUBE_API_KEY` は、deploy 先の各 Worker (staging / production) に両方とも最初の deploy 前から存在している必要がある (`YOUTUBE_API_KEY` は空でない placeholder 可)
 - **Branch protection**: main への直接 push 禁止 (GitHub Ruleset)。PR 経由のみ。CI (lint + test + e2e) パス必須
 
 ## Issue Tracking
