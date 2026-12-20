@@ -18,9 +18,7 @@ export const NIP28_REPLY_MARKER = 'reply';
 export type Nip28ChannelKind = (typeof NIP28_CHANNEL_KINDS)[number];
 export type Nip28JsonPrimitive = string | number | boolean | null;
 export type Nip28JsonValue =
-  | Nip28JsonPrimitive
-  | readonly Nip28JsonValue[]
-  | { readonly [key: string]: Nip28JsonValue };
+  Nip28JsonPrimitive | readonly Nip28JsonValue[] | { readonly [key: string]: Nip28JsonValue };
 
 export interface Nip28ChannelMetadata {
   readonly name?: string;

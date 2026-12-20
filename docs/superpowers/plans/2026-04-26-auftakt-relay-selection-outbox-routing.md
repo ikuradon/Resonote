@@ -193,21 +193,10 @@ Create `packages/core/src/relay-selection.ts`:
 export type RelaySelectionStrategy = 'default-only' | 'conservative-outbox' | 'strict-outbox';
 
 export type RelaySelectionIntent =
-  | 'read'
-  | 'subscribe'
-  | 'repair'
-  | 'publish'
-  | 'reply'
-  | 'reaction'
-  | 'mention';
+  'read' | 'subscribe' | 'repair' | 'publish' | 'reply' | 'reaction' | 'mention';
 
 export type RelayCandidateSource =
-  | 'default'
-  | 'nip65-read'
-  | 'nip65-write'
-  | 'temporary-hint'
-  | 'durable-hint'
-  | 'audience';
+  'default' | 'nip65-read' | 'nip65-write' | 'temporary-hint' | 'durable-hint' | 'audience';
 
 export type RelaySelectionRole = 'read' | 'write' | 'temporary';
 
