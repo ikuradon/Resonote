@@ -268,45 +268,97 @@ jobs:
       - name: Validator unit tests
         run: python3 -I .github/preview-deploy/test_validate_build_output.py -v
 
-  # Deploys are paused: this build targets Cloudflare Workers (adapter-cloudflare 10,
-  # Build Output in .cloudflare/output), which `wrangler pages deploy` cannot publish,
-  # and the Workers deploy (feat/workers-deploy-switch) needs the Cloudflare-side setup
-  # first. deploy-staging and deploy-production are skipped at job level, so the skip
-  # also propagates to publish-extension: a v* tag never publishes the extension
-  # against a site that was not deployed.
-  deploy-paused:
-    name: Deploy paused
-    needs: [lint-and-check, audit, test, bundle-profile, e2e, build-extension]
-    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
-    runs-on: ubuntu-latest
-    steps:
-      - name: Deploy paused
-        run: echo "::notice title=Deploy paused::Staging/production deploys (and extension publishing) are paused because this build targets Cloudflare Workers. Nothing was deployed. They return with the Workers deploy switch."
-
+  # Deploys use `cf deploy --prebuilt`: it uploads the Build Output in .cloudflare/output
+  # (built in the step before, from this trusted push/tag checkout) without building again.
+  # cf comes from the exact-pinned devDependency in pnpm-lock.yaml (no npx cf@latest).
+  # CLOUDFLARE_CI_OVERRIDE_WORKER_NAME pins the target Worker regardless of the name in
+  # cloudflare.config.ts, and an empty CLOUDFLARE_ACCOUNT_ID fails the step before cf
+  # runs (cf would otherwise auto-select an account). --mode production makes cf refuse a
+  # Build Output from another mode (e.g. an e2e build). No --force: if the Worker has an
+  # active traffic split (gradual deployment) or conflicting remote changes, cf stops in CI
+  # instead of replacing them; resolve that in Cloudflare and re-run the job.
   deploy-staging:
     name: Deploy to Staging
     needs: [lint-and-check, audit, test, bundle-profile, e2e, build-extension]
-    # Paused (see deploy-paused). Original condition kept for the switch:
-    # github.ref == 'refs/heads/main' && github.event_name == 'push'
-    if: false
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      deployments: write
+    concurrency:
+      group: deploy-staging
+      cancel-in-progress: true
+    environment: staging
     steps:
-      - run: echo "paused"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 10.33.2
+
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Build
+        run: pnpm build
+
+      - name: Deploy to staging (Worker resonote-staging)
+        run: |
+          set -euo pipefail
+          test -n "$CLOUDFLARE_ACCOUNT_ID" || { echo "::error::CLOUDFLARE_ACCOUNT_ID is empty; refusing to let cf pick an account"; exit 1; }
+          pnpm exec cf deploy --prebuilt --mode production
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_CI_OVERRIDE_WORKER_NAME: resonote-staging
 
   deploy-production:
     name: Deploy to Production
     needs: [lint-and-check, audit, test, bundle-profile, e2e, build-extension]
-    # Paused (see deploy-paused). Original condition kept for the switch:
-    # startsWith(github.ref, 'refs/tags/v')
-    if: false
+    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      deployments: write
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false
+    environment: production
     steps:
-      - run: echo "paused"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 10.33.2
+
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Build
+        run: pnpm build
+
+      - name: Deploy to production (Worker resonote)
+        run: |
+          set -euo pipefail
+          test -n "$CLOUDFLARE_ACCOUNT_ID" || { echo "::error::CLOUDFLARE_ACCOUNT_ID is empty; refusing to let cf pick an account"; exit 1; }
+          pnpm exec cf deploy --prebuilt --mode production
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_CI_OVERRIDE_WORKER_NAME: resonote
 
   publish-extension:
     name: Publish Extension
     needs: [deploy-production]
-    # Skipped while deploy-production is skipped (needs without always()).
+    # Runs only after deploy-production succeeded (needs without always()).
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     strategy:
