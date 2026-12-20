@@ -46,10 +46,7 @@ export interface SeekRequestMessage {
 }
 
 export type ExtensionFrameMessage =
-  | ExtensionModeMessage
-  | UpdatePlaybackMessage
-  | NavigateContentMessage
-  | SeekRequestMessage;
+  ExtensionModeMessage | UpdatePlaybackMessage | NavigateContentMessage | SeekRequestMessage;
 
 export type PostMessageType = ExtensionFrameMessage['type'];
 

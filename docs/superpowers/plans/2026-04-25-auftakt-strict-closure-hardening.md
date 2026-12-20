@@ -326,8 +326,7 @@ export interface EventCoordinatorRelayCandidate {
 }
 
 export type EventCoordinatorIngressResult =
-  | { readonly ok: true; readonly event: StoredEvent }
-  | { readonly ok: false };
+  { readonly ok: true; readonly event: StoredEvent } | { readonly ok: false };
 ```
 
 Change `EventCoordinatorRelayGateway` to return candidates:

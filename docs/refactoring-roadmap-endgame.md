@@ -301,10 +301,10 @@ stop condition はすでに満たしていますが、「意図的 residual も 
 
 ### Checkpoint
 
-| Checkpoint            | Status | 判定条件                                                                            |
+| Checkpoint | Status | 判定条件 |
 | --------------------- | ------ | ----------------------------------------------------------------------------------- | --------------------------------------------------------- |
-| Residual Checkpoint A | `done` | `shared/browser/*.ts` の `locale` / `toast` / `dev-tools` が re-export ではない     |
-| Residual Checkpoint B | `done` | `t()` の import surface が `shared/i18n` に一本化されている                         |
+| Residual Checkpoint A | `done` | `shared/browser/*.ts` の `locale` / `toast` / `dev-tools` が re-export ではない |
+| Residual Checkpoint B | `done` | `t()` の import surface が `shared/i18n` に一本化されている |
 | Residual Checkpoint C | `done` | `emoji-mart-preload` が source から消え、`EmojiPicker*` が shared bridge だけを見る |
 | Residual Checkpoint D | `done` | `rg -n '\$lib/stores/.\*svelte                                                      | ../stores/._svelte' src --glob '!\*\*/_.test.\*'` が 0 件 |
 | Residual Checkpoint E | `done` | `pnpm check` / `pnpm lint` / `pnpm test` が通り、文書から residual 記述が消えている |

@@ -186,12 +186,7 @@ Handles は result shape を統一する。
 
 ```ts
 type EntityHandleState =
-  | 'missing'
-  | 'local'
-  | 'partial'
-  | 'relay-confirmed'
-  | 'deleted'
-  | 'repaired';
+  'missing' | 'local' | 'partial' | 'relay-confirmed' | 'deleted' | 'repaired';
 
 interface EntityReadResult<TValue> {
   readonly value: TValue | null;

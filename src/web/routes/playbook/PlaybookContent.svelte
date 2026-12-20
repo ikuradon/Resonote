@@ -794,8 +794,10 @@
               ? 'text-error'
               : fps < 55
                 ? 'text-amber-400'
-                : 'text-emerald-400'}">{fps} fps</span
+                : 'text-emerald-400'}"
           >
+            {fps} fps
+          </span>
         </div>
       </div>
 

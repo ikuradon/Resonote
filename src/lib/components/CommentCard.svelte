@@ -219,8 +219,9 @@
       <a
         href={author.profileHref}
         class="min-w-0 flex-1 truncate text-xs font-medium text-accent hover:underline"
-        >{author.displayName}</a
       >
+        {author.displayName}
+      </a>
       {#if author.formattedNip05}
         <span
           class="max-w-[8rem] flex-shrink-0 truncate text-xs text-text-muted"
@@ -229,8 +230,9 @@
           ✓{author.formattedNip05}
         </span>
       {/if}
-      <span class="flex-shrink-0 text-xs text-text-muted">{formatTimestamp(comment.createdAt)}</span
-      >
+      <span class="flex-shrink-0 text-xs text-text-muted">
+        {formatTimestamp(comment.createdAt)}
+      </span>
     </div>
   </div>
 
@@ -271,22 +273,25 @@
           />{:else if seg.type === 'nostr-link'}{#if seg.decoded.type === 'note' || seg.decoded.type === 'nevent'}<QuoteCard
               eventId={seg.decoded.eventId}
               href={seg.href}
-            />{:else}<a href={seg.href} class="text-accent hover:underline"
-              >{#if seg.decoded.type === 'npub' || seg.decoded.type === 'nprofile'}{#if getAuthorDisplay(seg.decoded.pubkey).displayName !== seg.decoded.pubkey}@{getAuthorDisplay(
+            />{:else}<a href={seg.href} class="text-accent hover:underline">
+              {#if seg.decoded.type === 'npub' || seg.decoded.type === 'nprofile'}{#if getAuthorDisplay(seg.decoded.pubkey).displayName !== seg.decoded.pubkey}@{getAuthorDisplay(
                     seg.decoded.pubkey
                   ).displayName}{:else}{seg.uri.slice(0, 8)}…{seg.uri.slice(
                     -4
-                  )}{/if}{:else}{seg.uri.slice(0, 8)}…{seg.uri.slice(-4)}{/if}</a
-            >{/if}{:else if seg.type === 'content-link'}<a
+                  )}{/if}{:else}{seg.uri.slice(0, 8)}…{seg.uri.slice(-4)}{/if}
+            </a>{/if}{:else if seg.type === 'content-link'}<a
             href={seg.href}
-            class="inline-flex items-center gap-1 text-accent hover:underline">{seg.displayLabel}</a
-          >{:else if seg.type === 'url'}<a
+            class="inline-flex items-center gap-1 text-accent hover:underline"
+          >
+            {seg.displayLabel}
+          </a>{:else if seg.type === 'url'}<a
             href={seg.href}
             target="_blank"
             rel="noopener noreferrer"
             class="text-accent hover:underline"
-            >{seg.href.length > 50 ? `${seg.href.slice(0, 50)}…` : seg.href}</a
-          >{:else if seg.type === 'hashtag'}<span class="text-accent">#{seg.tag}</span>{/if}
+          >
+            {seg.href.length > 50 ? `${seg.href.slice(0, 50)}…` : seg.href}
+          </a>{:else if seg.type === 'hashtag'}<span class="text-accent">#{seg.tag}</span>{/if}
       {/each}
     </div>
     {#if comment.contentWarning !== null}

@@ -144,10 +144,7 @@ export type RelaySet = {
 };
 
 export type CompletionPolicy =
-  | { mode: 'all' }
-  | { mode: 'any' }
-  | { mode: 'majority' }
-  | { mode: 'ratio'; threshold: number };
+  { mode: 'all' } | { mode: 'any' } | { mode: 'majority' } | { mode: 'ratio'; threshold: number };
 
 export type NostrLinkCurrent =
   | { kind: 'profile'; pubkey: string; relays: string[] }

@@ -232,11 +232,12 @@ interface NotificationState {
 ```
 
 **通知対象イベント**:
-| タイプ | 条件 |
-|--------|------|
-| reply | kind:1111 with `["p", myPubkey]` + `["e", ...]`（返信構造） |
-| reaction | kind:7 with `["p", myPubkey]` |
-| mention | kind:1111 with `["p", myPubkey]`（reply 以外） |
+
+| タイプ         | 条件                                                           |
+| -------------- | -------------------------------------------------------------- |
+| reply          | kind:1111 with `["p", myPubkey]` + `["e", ...]`（返信構造）    |
+| reaction       | kind:7 with `["p", myPubkey]`                                  |
+| mention        | kind:1111 with `["p", myPubkey]`（reply 以外）                 |
 | follow_comment | kind:1111 with `authors: [follows...]`（自分のイベントは除外） |
 
 **購読パターン**:

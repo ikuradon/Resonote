@@ -1,21 +1,10 @@
 import type { Event as NostrEvent } from 'nostr-typedef';
 
 export type AggregateSessionState =
-  | 'booting'
-  | 'connecting'
-  | 'live'
-  | 'replaying'
-  | 'degraded'
-  | 'disposed';
+  'booting' | 'connecting' | 'live' | 'replaying' | 'degraded' | 'disposed';
 
 export type RelayConnectionState =
-  | 'idle'
-  | 'connecting'
-  | 'open'
-  | 'backoff'
-  | 'replaying'
-  | 'degraded'
-  | 'closed';
+  'idle' | 'connecting' | 'open' | 'backoff' | 'replaying' | 'degraded' | 'closed';
 
 export type RelayObservationReason =
   | 'boot'
@@ -144,12 +133,7 @@ export type ReconcileReasonCode =
   | 'conflict-shadowed-local';
 
 export type ConsumerVisibleState =
-  | 'pending-local'
-  | 'confirmed'
-  | 'shadowed'
-  | 'deleted'
-  | 'rejected'
-  | 'repairing';
+  'pending-local' | 'confirmed' | 'shadowed' | 'deleted' | 'rejected' | 'repairing';
 
 export interface QueryDescriptor {
   readonly id: string;

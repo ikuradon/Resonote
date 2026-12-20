@@ -11,12 +11,7 @@ export const NIP98_DEFAULT_TIME_WINDOW_SECONDS = 60;
 
 export type Nip98PayloadInput = string | Uint8Array;
 export type Nip98HttpAuthValidationFailureReason =
-  | 'malformed'
-  | 'expired'
-  | 'future'
-  | 'url-mismatch'
-  | 'method-mismatch'
-  | 'payload-mismatch';
+  'malformed' | 'expired' | 'future' | 'url-mismatch' | 'method-mismatch' | 'payload-mismatch';
 
 export interface BuildNip98HttpAuthEventInput {
   readonly url: string;

@@ -118,7 +118,7 @@ content text
 | Broadcast    | 📡       | 常時（他リレーに再配信）                               |
 | Mute User    | 🔇       | 他人のコメント                                         |
 | Mute Thread  | 🔕       | 常時                                                   |
-| Delete       | 🗑       | 自分のコメントのみ                                     |
+| Delete       | 🗑        | 自分のコメントのみ                                     |
 
 Flow ではインラインにある Reply / Like はメニューに含めない。
 Shout ではアクション行にある Reply / ReNote / Like / Custom Emoji はメニューに含めない。

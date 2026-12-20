@@ -81,9 +81,9 @@
   {:else}
     <p class="text-sm text-text-muted">{customEmojiStatusMessage(diagnostics, t)}</p>
     <div class="grid grid-cols-2 gap-2 text-xs text-text-muted">
-      <span
-        >{t('settings.custom_emoji.emoji_sets', { count: diagnostics.summary.categoryCount })}</span
-      >
+      <span>
+        {t('settings.custom_emoji.emoji_sets', { count: diagnostics.summary.categoryCount })}
+      </span>
       <span>{t('settings.custom_emoji.emojis', { count: diagnostics.summary.emojiCount })}</span>
       {#if diagnostics.listEvent}
         <span>{t('settings.custom_emoji.list_updated')}</span>
