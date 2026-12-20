@@ -1,0 +1,95 @@
+import { describe, expect, it } from 'vitest';
+
+import { COMMON_HEADERS, CSP_DIRECTIVES, PAGE_HEADERS } from './security-headers.js';
+
+/** The exact CSP string emitted before the directive-list refactor. */
+const LEGACY_CSP = [
+  "default-src 'self'",
+  "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://*.spotify.com https://*.spotifycdn.com https://*.youtube.com https://*.soundcloud.com https://*.vimeo.com https://*.spreaker.com https://*.mixcloud.com https://*.podbean.com",
+  "style-src 'self' 'unsafe-inline' https://*.googleapis.com",
+  "font-src 'self' https://*.gstatic.com",
+  "img-src 'self' https: data:",
+  "media-src 'self' https:",
+  "connect-src 'self' https: wss:",
+  'frame-src https://*.spotify.com https://*.youtube.com https://*.vimeo.com https://*.soundcloud.com https://*.mixcloud.com https://*.spreaker.com https://*.nicovideo.jp https://*.podbean.com https://*.apple.com',
+  "frame-ancestors 'none'"
+].join('; ');
+
+function parseCsp(csp: string): Record<string, string[]> {
+  const result: Record<string, string[]> = {};
+  for (const part of csp.split('; ')) {
+    const [name, ...sources] = part.split(' ');
+    result[name] = sources;
+  }
+  return result;
+}
+
+describe('security headers', () => {
+  it('emits the CSP byte-identical to the legacy string', () => {
+    expect(PAGE_HEADERS['Content-Security-Policy']).toBe(LEGACY_CSP);
+  });
+
+  it('has no duplicate directives', () => {
+    const names = CSP_DIRECTIVES.map(([name]) => name);
+    expect(new Set(names).size).toBe(names.length);
+  });
+
+  it('defines exactly the expected directives and sources', () => {
+    expect(parseCsp(PAGE_HEADERS['Content-Security-Policy'])).toEqual({
+      'default-src': ["'self'"],
+      'script-src': [
+        "'self'",
+        "'unsafe-inline'",
+        "'unsafe-eval'",
+        'https://*.spotify.com',
+        'https://*.spotifycdn.com',
+        'https://*.youtube.com',
+        'https://*.soundcloud.com',
+        'https://*.vimeo.com',
+        'https://*.spreaker.com',
+        'https://*.mixcloud.com',
+        'https://*.podbean.com'
+      ],
+      'style-src': ["'self'", "'unsafe-inline'", 'https://*.googleapis.com'],
+      'font-src': ["'self'", 'https://*.gstatic.com'],
+      'img-src': ["'self'", 'https:', 'data:'],
+      'media-src': ["'self'", 'https:'],
+      'connect-src': ["'self'", 'https:', 'wss:'],
+      'frame-src': [
+        'https://*.spotify.com',
+        'https://*.youtube.com',
+        'https://*.vimeo.com',
+        'https://*.soundcloud.com',
+        'https://*.mixcloud.com',
+        'https://*.spreaker.com',
+        'https://*.nicovideo.jp',
+        'https://*.podbean.com',
+        'https://*.apple.com'
+      ],
+      'frame-ancestors': ["'none'"]
+    });
+  });
+
+  it('forbids framing via both CSP and X-Frame-Options', () => {
+    expect(parseCsp(PAGE_HEADERS['Content-Security-Policy'])['frame-ancestors']).toEqual([
+      "'none'"
+    ]);
+    expect(PAGE_HEADERS['X-Frame-Options']).toBe('DENY');
+  });
+
+  it('sets the other page headers', () => {
+    expect(PAGE_HEADERS).toEqual({
+      'Content-Security-Policy': LEGACY_CSP,
+      'X-Frame-Options': 'DENY',
+      'Referrer-Policy': 'strict-origin-when-cross-origin',
+      'Permissions-Policy': 'camera=(), microphone=(), geolocation=()'
+    });
+  });
+
+  it('sets the common headers', () => {
+    expect(COMMON_HEADERS).toEqual({
+      'Strict-Transport-Security': 'max-age=31536000; includeSubDomains',
+      'X-Content-Type-Options': 'nosniff'
+    });
+  });
+});
