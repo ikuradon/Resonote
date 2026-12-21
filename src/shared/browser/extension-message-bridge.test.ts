@@ -4,6 +4,7 @@ import {
   isExtensionRuntimeOrigin,
   onExtensionFrameMessage,
   postExtensionMode,
+  postExtensionReady,
   postPlaybackUpdate,
   postSeekRequest
 } from '$shared/browser/extension-message-bridge.js';
@@ -72,6 +73,12 @@ describe('extension-message-bridge', () => {
       { type: 'resonote:seek-request', position: 30 },
       'https://app.example'
     );
+  });
+
+  it('should post extension-ready with a wildcard target origin', () => {
+    const target = { postMessage: vi.fn() };
+    postExtensionReady(target);
+    expect(target.postMessage).toHaveBeenCalledWith({ type: 'resonote:extension-ready' }, '*');
   });
 
   it('should dispatch accepted typed messages to the callback', () => {

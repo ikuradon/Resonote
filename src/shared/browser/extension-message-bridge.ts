@@ -41,6 +41,14 @@ export function postExtensionMode(target: PostMessageTarget, targetOrigin: strin
   postExtensionFrameMessage(target, targetOrigin, { type: 'resonote:extension-mode' });
 }
 
+/**
+ * Tell the embedding parent that the app's listener is registered.
+ * Carries no data, so the target origin (the unknown extension origin) is '*'.
+ */
+export function postExtensionReady(target: PostMessageTarget): void {
+  postExtensionFrameMessage(target, '*', { type: 'resonote:extension-ready' });
+}
+
 export function postPlaybackUpdate(
   target: PostMessageTarget,
   targetOrigin: string,
