@@ -62,6 +62,13 @@ port.onMessage.addListener((message) => {
 
 onExtensionFrameMessage(
   (message) => {
+    if (message.type === 'resonote:extension-ready') {
+      // The app's listener is now registered; the handshake sent on `load` may have been missed.
+      if (frame.contentWindow) {
+        postExtensionMode(frame.contentWindow, RESONOTE_ORIGIN);
+      }
+      return;
+    }
     if (message.type === 'resonote:seek-request') {
       chrome.runtime
         .sendMessage({
@@ -71,5 +78,8 @@ onExtensionFrameMessage(
         .catch((e) => console.warn('[resonote:ext] Message send failed:', e));
     }
   },
-  { acceptOrigin: (origin) => origin === RESONOTE_ORIGIN }
+  {
+    acceptOrigin: (origin) => origin === RESONOTE_ORIGIN,
+    acceptSource: (source) => source === frame.contentWindow
+  }
 );

@@ -28,6 +28,11 @@ export interface ExtensionModeMessage {
   type: 'resonote:extension-mode';
 }
 
+/** Sent by the framed app to its parent once its listener is registered. */
+export interface ExtensionReadyMessage {
+  type: 'resonote:extension-ready';
+}
+
 export interface UpdatePlaybackMessage {
   type: 'resonote:update-playback';
   position: number;
@@ -46,7 +51,11 @@ export interface SeekRequestMessage {
 }
 
 export type ExtensionFrameMessage =
-  ExtensionModeMessage | UpdatePlaybackMessage | NavigateContentMessage | SeekRequestMessage;
+  | ExtensionModeMessage
+  | ExtensionReadyMessage
+  | UpdatePlaybackMessage
+  | NavigateContentMessage
+  | SeekRequestMessage;
 
 export type PostMessageType = ExtensionFrameMessage['type'];
 
@@ -65,6 +74,7 @@ export function isExtensionFrameMessage(value: unknown): value is ExtensionFrame
 
   switch (value.type) {
     case 'resonote:extension-mode':
+    case 'resonote:extension-ready':
       return true;
     case 'resonote:update-playback':
       return (

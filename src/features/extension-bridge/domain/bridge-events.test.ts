@@ -38,6 +38,12 @@ describe('isExtensionFrameMessage', () => {
     });
   });
 
+  describe('resonote:extension-ready', () => {
+    it('returns true for a payload-less extension-ready message', () => {
+      expect(isExtensionFrameMessage({ type: 'resonote:extension-ready' })).toBe(true);
+    });
+  });
+
   describe('resonote:update-playback', () => {
     it('returns true for valid update-playback message', () => {
       expect(

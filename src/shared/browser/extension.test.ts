@@ -5,13 +5,15 @@ const {
   gotoMock,
   onExtensionFrameMessageMock,
   isExtensionRuntimeOriginMock,
-  postSeekRequestMock
+  postSeekRequestMock,
+  postExtensionReadyMock
 } = vi.hoisted(() => ({
   updatePlaybackMock: vi.fn(),
   gotoMock: vi.fn(),
   onExtensionFrameMessageMock: vi.fn(),
   isExtensionRuntimeOriginMock: vi.fn(),
-  postSeekRequestMock: vi.fn()
+  postSeekRequestMock: vi.fn(),
+  postExtensionReadyMock: vi.fn()
 }));
 
 vi.mock('./player.svelte.js', () => ({
@@ -25,7 +27,8 @@ vi.mock('$app/navigation', () => ({
 vi.mock('./extension-message-bridge.js', () => ({
   onExtensionFrameMessage: onExtensionFrameMessageMock,
   isExtensionRuntimeOrigin: isExtensionRuntimeOriginMock,
-  postSeekRequest: postSeekRequestMock
+  postSeekRequest: postSeekRequestMock,
+  postExtensionReady: postExtensionReadyMock
 }));
 
 vi.mock('$shared/utils/logger.js', () => ({
@@ -53,6 +56,10 @@ describe('extension.svelte.ts', () => {
 
     // Stub document for detectExtension / requestOpenContent
     vi.stubGlobal('document', { documentElement: fakeDocumentElement });
+    // Default: top-level page (window.parent === window)
+    const topLevel: { parent?: unknown } = {};
+    topLevel.parent = topLevel;
+    vi.stubGlobal('window', topLevel);
   });
 
   afterEach(() => {
@@ -97,7 +104,74 @@ describe('extension.svelte.ts', () => {
       const { initExtensionListener } = await loadModule();
       initExtensionListener();
       const callOptions = onExtensionFrameMessageMock.mock.calls[0][1];
-      expect(callOptions).toEqual({ acceptOrigin: isExtensionRuntimeOriginMock });
+      expect(callOptions.acceptOrigin).toBe(isExtensionRuntimeOriginMock);
+    });
+
+    describe('acceptSource', () => {
+      async function getAcceptSource() {
+        const { initExtensionListener } = await loadModule();
+        initExtensionListener();
+        return onExtensionFrameMessageMock.mock.calls[0][1].acceptSource as (
+          source: unknown
+        ) => boolean;
+      }
+
+      it('accepts messages from window.parent while framed', async () => {
+        const parent = { postMessage: vi.fn() };
+        vi.stubGlobal('window', { parent });
+        const acceptSource = await getAcceptSource();
+        expect(acceptSource(parent)).toBe(true);
+      });
+
+      it('ignores a different source even if framed', async () => {
+        vi.stubGlobal('window', { parent: { postMessage: vi.fn() } });
+        const acceptSource = await getAcceptSource();
+        expect(acceptSource({ postMessage: vi.fn() })).toBe(false);
+        expect(acceptSource(null)).toBe(false);
+      });
+
+      it('ignores everything when not framed (top-level page)', async () => {
+        const self: { parent?: unknown } = {};
+        self.parent = self;
+        vi.stubGlobal('window', self);
+        const acceptSource = await getAcceptSource();
+        expect(acceptSource(self)).toBe(false);
+        expect(acceptSource({})).toBe(false);
+      });
+    });
+
+    it('announces readiness to window.parent when framed', async () => {
+      const parent = { postMessage: vi.fn() };
+      vi.stubGlobal('window', { parent });
+      const { initExtensionListener } = await loadModule();
+      initExtensionListener();
+      expect(postExtensionReadyMock).toHaveBeenCalledTimes(1);
+      expect(postExtensionReadyMock).toHaveBeenCalledWith(parent);
+      // listener must be registered before announcing
+      expect(onExtensionFrameMessageMock.mock.invocationCallOrder[0]).toBeLessThan(
+        postExtensionReadyMock.mock.invocationCallOrder[0]
+      );
+    });
+
+    it('does not announce readiness when not framed', async () => {
+      const { initExtensionListener } = await loadModule();
+      initExtensionListener();
+      expect(postExtensionReadyMock).not.toHaveBeenCalled();
+    });
+
+    it('does not announce twice on double init', async () => {
+      vi.stubGlobal('window', { parent: { postMessage: vi.fn() } });
+      const { initExtensionListener } = await loadModule();
+      initExtensionListener();
+      initExtensionListener();
+      expect(postExtensionReadyMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('ignores an incoming extension-ready message', async () => {
+      const { initExtensionListener, isExtensionMode } = await loadModule();
+      initExtensionListener();
+      capturedCallback!({ type: 'resonote:extension-ready' }, 'chrome-extension://abc');
+      expect(isExtensionMode()).toBe(false);
     });
 
     it('is idempotent on double call', async () => {
